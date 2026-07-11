@@ -1,0 +1,18 @@
+*.p12
+*.pem
+*.key
+.env
+.env.*
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+.venv/
+venv/
+# Documentación DGII (no va al repo)
+*.pdf
+*.zip
+# XSD sueltos en raíz (los válidos están en xsd/)
+/*.xsd

@@ -1,0 +1,458 @@
+"""
+Cliente de autenticación y servicios contra la DGII.
+
+Flujo de autenticación:
+1. GET /autenticacion/api/autenticacion/semilla → XML con semilla
+2. Firmar el XML de semilla con ecf_signing.sign_ecf()
+3. POST /autenticacion/api/autenticacion/validarsemilla → token
+
+Flujo de envío de e-CF:
+1. Obtener token (get_access_token o token preexistente)
+2. POST /recepcion/api/facturaselectronicas → TrackId
+3. GET /consultaresultado/api/consultas/estado?trackid=X → estado
+"""
+import httpx
+from lxml import etree
+
+from ecf_signing import sign_ecf
+
+from .exceptions import (
+    SeedFetchError,
+    SeedSignError,
+    CertificateNotAuthorizedError,
+    ECFSubmitError,
+    ECFRejectionError,
+    TrackIdQueryError,
+)
+
+TESTECF_BASE = "https://ecf.dgii.gov.do/testecf"
+SEED_ENDPOINT = "/autenticacion/api/autenticacion/semilla"
+VALIDATE_ENDPOINT = "/autenticacion/api/autenticacion/validarsemilla"
+RECEIVE_ECF_ENDPOINT = "/recepcion/api/facturaselectronicas"
+QUERY_RESULT_ENDPOINT = "/consultaresultado/api/consultas/estado"
+QUERY_TRACKIDS_ENDPOINT = "/consultatrackids/api/trackids/consulta"
+QUERY_STATUS_ENDPOINT = "/consultaestado/api/consultas/estado"
+RFCE_BASE = "https://fc.dgii.gov.do/testecf/recepcionfc"
+RFCE_ENDPOINT = "/api/recepcion/ecf"
+REQUEST_TIMEOUT = 30.0
+
+
+def get_access_token(
+    p12_bytes: bytes,
+    password: str,
+    *,
+    base_url: str = TESTECF_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> str:
+    """
+    Obtiene un token de autenticación de la DGII.
+
+    Args:
+        p12_bytes: Contenido del certificado .p12.
+        password:  Contraseña del .p12.
+        base_url:  Base URL del ambiente (default: Testecf).
+        timeout:   Timeout en segundos para cada request HTTP.
+
+    Returns:
+        Token de autenticación (string).
+
+    Raises:
+        SeedFetchError: No se pudo obtener la semilla.
+        SeedSignError: La DGII rechazó la semilla firmada.
+        CertificateNotAuthorizedError: El certificado no es válido para la DGII.
+    """
+    seed_xml = _fetch_seed(base_url, timeout)
+    signed_xml = _sign_seed(seed_xml, p12_bytes, password)
+    token = _validate_seed(signed_xml, base_url, timeout)
+    return token
+
+
+def _fetch_seed(base_url: str, timeout: float) -> bytes:
+    """Paso 1: obtiene el XML de semilla de autenticación."""
+    url = f"{base_url}{SEED_ENDPOINT}"
+    try:
+        resp = httpx.get(url, timeout=timeout, follow_redirects=True)
+        resp.raise_for_status()
+    except httpx.TimeoutException as exc:
+        raise SeedFetchError(f"Timeout al obtener semilla: {exc}") from exc
+    except httpx.HTTPStatusError as exc:
+        raise SeedFetchError(
+            f"HTTP {exc.response.status_code} al obtener semilla: {exc.response.text[:200]}"
+        ) from exc
+    except httpx.RequestError as exc:
+        raise SeedFetchError(f"Error de red al obtener semilla: {exc}") from exc
+
+    return resp.content
+
+
+def _sign_seed(seed_xml: bytes, p12_bytes: bytes, password: str) -> bytes:
+    """Paso 2: firma el XML de semilla con el certificado del contribuyente.
+
+    La semilla no requiere <FechaHoraFirma> (su XSD solo permite
+    <valor>, <fecha>, y un solo elemento wildcard para la firma).
+    """
+    try:
+        return sign_ecf(
+            seed_xml, p12_bytes, password,
+            inject_fecha_hora_firma=False,
+        )
+    except Exception as exc:
+        raise SeedSignError(f"Error al firmar semilla: {exc}") from exc
+
+
+def _validate_seed(signed_xml: bytes, base_url: str, timeout: float) -> str:
+    """Paso 3: envía la semilla firmada y obtiene el token."""
+    url = f"{base_url}{VALIDATE_ENDPOINT}"
+    try:
+        resp = httpx.post(
+            url,
+            files={"xml": ("semilla_firmada.xml", signed_xml, "application/xml")},
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise SeedSignError(f"Timeout al validar semilla: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise SeedSignError(f"Error de red al validar semilla: {exc}") from exc
+
+    if resp.status_code == 401 or resp.status_code == 403:
+        raise CertificateNotAuthorizedError(
+            f"DGII rechazó el certificado (HTTP {resp.status_code}): {resp.text[:300]}"
+        )
+
+    if resp.status_code != 200:
+        raise SeedSignError(
+            f"HTTP {resp.status_code} al validar semilla: {resp.text[:300]}"
+        )
+
+    return _extract_token(resp)
+
+
+def _extract_token(resp: httpx.Response) -> str:
+    """Extrae el token de la respuesta de la DGII."""
+    content_type = resp.headers.get("content-type", "")
+
+    if "json" in content_type:
+        data = resp.json()
+        if isinstance(data, dict):
+            for key in ("token", "Token", "access_token", "accessToken"):
+                if key in data:
+                    return str(data[key])
+        raise SeedSignError(f"Token no encontrado en respuesta JSON: {data}")
+
+    if "xml" in content_type or resp.content.startswith(b"<"):
+        root = etree.fromstring(resp.content)
+        for tag in ("token", "Token", "accessToken"):
+            el = root.find(tag)
+            if el is not None and el.text:
+                return el.text
+        raise SeedSignError(
+            f"Token no encontrado en respuesta XML: {etree.tostring(root, encoding='unicode')[:300]}"
+        )
+
+    text = resp.text.strip()
+    if text:
+        return text
+
+    raise SeedSignError(f"Respuesta vacía de la DGII (status {resp.status_code})")
+
+
+def submit_ecf(
+    signed_xml: bytes,
+    token: str,
+    *,
+    base_url: str = TESTECF_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """
+    Envía un e-CF firmado a la DGII.
+
+    Args:
+        signed_xml: XML del e-CF firmado digitalmente.
+        token:      Token de autenticación (obtenido de get_access_token).
+        base_url:   Base URL del ambiente.
+        timeout:    Timeout en segundos.
+
+    Returns:
+        dict con {trackId, error, mensaje} de la respuesta.
+
+    Raises:
+        ECFSubmitError: Error de red o HTTP al enviar.
+        ECFRejectionError: La DGII rechazó el e-CF.
+    """
+    url = f"{base_url}{RECEIVE_ECF_ENDPOINT}"
+    headers = {"Authorization": f"bearer {token}"}
+
+    try:
+        resp = httpx.post(
+            url,
+            headers=headers,
+            files={"xml": ("ecf_firmado.xml", signed_xml, "application/xml")},
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise ECFSubmitError(f"Timeout al enviar e-CF: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise ECFSubmitError(f"Error de red al enviar e-CF: {exc}") from exc
+
+    if resp.status_code not in (200, 201, 400):
+        raise ECFSubmitError(
+            f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}"
+        )
+
+    return _parse_response(resp, ECFRejectionError)
+
+
+def query_result_by_trackid(
+    track_id: str,
+    token: str,
+    *,
+    base_url: str = TESTECF_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """
+    Consulta el resultado/estado de un e-CF por su TrackId.
+
+    Args:
+        track_id: TrackId devuelto por submit_ecf().
+        token:    Token de autenticación.
+        base_url: Base URL del ambiente.
+        timeout:  Timeout en segundos.
+
+    Returns:
+        dict con {trackId, codigo, estado, rnc, eNCF, secuenciaUtilizada,
+                  fechaRecepcion, mensajes}.
+
+    Raises:
+        TrackIdQueryError: Error de red o HTTP.
+    """
+    url = f"{base_url}{QUERY_RESULT_ENDPOINT}"
+    params = {"trackid": track_id}
+    headers = {"Authorization": f"bearer {token}"}
+
+    try:
+        resp = httpx.get(
+            url, params=params, headers=headers,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar resultado: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar resultado: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar resultado: {resp.text[:300]}"
+        )
+
+    return _parse_response(resp, TrackIdQueryError)
+
+
+def query_trackids(
+    rnc_emisor: str,
+    encf: str,
+    token: str,
+    *,
+    base_url: str = TESTECF_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> list[dict]:
+    """
+    Consulta los TrackIds de un e-NCF específico.
+
+    Args:
+        rnc_emisor: RNC del emisor.
+        encf:       Número de comprobante fiscal electrónico.
+        token:      Token de autenticación.
+        base_url:   Base URL del ambiente.
+        timeout:    Timeout en segundos.
+
+    Returns:
+        Lista de dicts con {trackId, estado, fechaRecepcion}.
+
+    Raises:
+        TrackIdQueryError: Error de red o HTTP.
+    """
+    url = f"{base_url}{QUERY_TRACKIDS_ENDPOINT}"
+    params = {"rncemisor": rnc_emisor, "encf": encf}
+    headers = {"Authorization": f"bearer {token}"}
+
+    try:
+        resp = httpx.get(
+            url, params=params, headers=headers,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar trackIds: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar trackIds: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar trackIds: {resp.text[:300]}"
+        )
+
+    return _parse_response_list(resp)
+
+
+def query_status(
+    rnc_emisor: str,
+    ncf_electronico: str,
+    token: str,
+    *,
+    rnc_comprador: str = "",
+    codigo_seguridad: str = "",
+    base_url: str = TESTECF_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """
+    Consulta el estado de un e-CF por RNC emisor + eNCF.
+
+    Args:
+        rnc_emisor:       RNC del emisor.
+        ncf_electronico:  Número de comprobante fiscal electrónico.
+        token:            Token de autenticación.
+        rnc_comprador:    RNC del comprador (opcional).
+        codigo_seguridad: Código de seguridad del e-CF (opcional).
+        base_url:         Base URL del ambiente.
+        timeout:          Timeout en segundos.
+
+    Returns:
+        dict con {codigo, estado, rncEmisor, ncfElectronico, montoTotal,
+                  totalITBIS, fechaEmision, fechaFirma, rncComprador,
+                  codigoSeguridad, idExtranjero}.
+
+    Raises:
+        TrackIdQueryError: Error de red o HTTP.
+    """
+    url = f"{base_url}{QUERY_STATUS_ENDPOINT}"
+    params = {
+        "rncemisor": rnc_emisor,
+        "ncfelectronico": ncf_electronico,
+    }
+    if rnc_comprador:
+        params["rnccomprador"] = rnc_comprador
+    if codigo_seguridad:
+        params["codigoseguridad"] = codigo_seguridad
+
+    headers = {"Authorization": f"bearer {token}"}
+
+    try:
+        resp = httpx.get(
+            url, params=params, headers=headers,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar estado: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar estado: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar estado: {resp.text[:300]}"
+        )
+
+    return _parse_response(resp, TrackIdQueryError)
+
+
+def submit_rfce(
+    signed_xml: bytes,
+    token: str,
+    *,
+    rfce_base: str = RFCE_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """
+    Envía un Resumen de Factura de Consumo Electrónica (RFCE) a la DGII.
+
+    Aplica a facturas de consumo tipo 32 con monto < RD$250,000.00.
+
+    Args:
+        signed_xml: XML del RFCE firmado digitalmente.
+        token:      Token de autenticación.
+        rfce_base:  Base URL del servicio RFCE (dominio fc.dgii.gov.do).
+        timeout:    Timeout en segundos.
+
+    Returns:
+        dict con {codigo, estado, mensajes, encf, secuenciaUtilizada}.
+
+    Raises:
+        ECFSubmitError: Error de red o HTTP.
+        ECFRejectionError: La DGII rechazó el RFCE.
+    """
+    url = f"{rfce_base}{RFCE_ENDPOINT}"
+    headers = {"Authorization": f"bearer {token}"}
+
+    try:
+        resp = httpx.post(
+            url,
+            headers=headers,
+            files={"xml": ("rfce_firmado.xml", signed_xml, "application/xml")},
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise ECFSubmitError(f"Timeout al enviar RFCE: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise ECFSubmitError(f"Error de red al enviar RFCE: {exc}") from exc
+
+    if resp.status_code not in (200, 201, 400):
+        raise ECFSubmitError(
+            f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}"
+        )
+
+    return _parse_response(resp, ECFRejectionError)
+
+
+def _parse_response(resp: httpx.Response, error_cls: type) -> dict:
+    """Parsea la respuesta JSON o XML de la DGII en un dict."""
+    content_type = resp.headers.get("content-type", "")
+
+    if "json" in content_type:
+        data = resp.json()
+        if isinstance(data, dict):
+            if "error" in data and data.get("error"):
+                raise error_cls(f"DGII: {data.get('mensaje', data['error'])}")
+            if "mensaje" in data and isinstance(data["mensaje"], str) and resp.status_code == 400:
+                raise error_cls(f"DGII: {data['mensaje']}")
+            if data.get("codigo") == 2:
+                msgs = data.get("mensajes", [])
+                detail = msgs[0].get("valor", "") if msgs else data.get("estado", "")
+                raise error_cls(f"DGII rechazó: {detail}")
+            return data
+        raise error_cls(f"Respuesta inesperada de DGII: {data}")
+
+    if "xml" in content_type or resp.content.startswith(b"<"):
+        root = etree.fromstring(resp.content)
+        result = {}
+        for child in root:
+            result[child.tag] = child.text
+        return result
+
+    raise error_cls(f"Formato de respuesta no reconocido: {content_type}")
+
+
+def _parse_response_list(resp: httpx.Response) -> list[dict]:
+    """Parsea una respuesta JSON que contiene una lista de items."""
+    content_type = resp.headers.get("content-type", "")
+
+    if "json" in content_type:
+        data = resp.json()
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            return [data]
+        raise TrackIdQueryError(f"Respuesta inesperada de DGII: {data}")
+
+    if "xml" in content_type or resp.content.startswith(b"<"):
+        root = etree.fromstring(resp.content)
+        items = []
+        for item in root:
+            d = {}
+            for child in item:
+                d[child.tag] = child.text
+            if d:
+                items.append(d)
+        return items
+
+    raise TrackIdQueryError(f"Formato de respuesta no reconocido: {content_type}")

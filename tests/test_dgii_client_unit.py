@@ -1,0 +1,223 @@
+"""
+Tests unitarios para ecf_dgii_client (con mocks, sin red).
+
+Verifica que las funciones parsean correctamente las respuestas JSON/XML
+de la DGII y que los errores se levantan apropiadamente.
+"""
+import json
+import pytest
+from unittest.mock import MagicMock, patch, Mock
+
+from ecf_dgii_client import (
+    submit_ecf,
+    query_result_by_trackid,
+    query_trackids,
+    query_status,
+    submit_rfce,
+)
+from ecf_dgii_client.exceptions import (
+    ECFSubmitError,
+    ECFRejectionError,
+    TrackIdQueryError,
+)
+
+
+def _mock_response(status_code=200, json_data=None, xml_data=None, content_type="application/json"):
+    """Crea un mock de httpx.Response."""
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.headers = {"content-type": content_type}
+
+    if json_data is not None:
+        resp.json.return_value = json_data
+        resp.text = json.dumps(json_data)
+        resp.content = resp.text.encode("utf-8")
+    elif xml_data is not None:
+        resp.text = xml_data
+        resp.content = xml_data.encode("utf-8")
+    else:
+        resp.text = ""
+        resp.content = b""
+
+    return resp
+
+
+class TestSubmitECF:
+    """Tests para submit_ecf()."""
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_submit_returns_trackid(self, mock_post):
+        mock_post.return_value = _mock_response(200, {
+            "trackId": "ABC123",
+            "error": "",
+            "mensaje": "Procesado correctamente"
+        })
+
+        result = submit_ecf(b"<ECF/>", "test-token")
+
+        assert result["trackId"] == "ABC123"
+        mock_post.assert_called_once()
+        call_args = mock_post.call_args
+        assert "bearer test-token" in call_args.kwargs["headers"]["Authorization"]
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_submit_rejection_raises(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "trackId": "",
+            "error": "Firma inválida",
+            "mensaje": "La firma del XML no es válida"
+        })
+
+        with pytest.raises(ECFRejectionError, match="firma"):
+            submit_ecf(b"<ECF/>", "test-token")
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_submit_server_error(self, mock_post):
+        mock_post.return_value = _mock_response(500, json_data=None, content_type="text/plain")
+
+        with pytest.raises(ECFSubmitError, match="HTTP 500"):
+            submit_ecf(b"<ECF/>", "test-token")
+
+
+class TestQueryResultByTrackId:
+    """Tests para query_result_by_trackid()."""
+
+    @patch("ecf_dgii_client.client.httpx.get")
+    def test_query_returns_result(self, mock_get):
+        mock_get.return_value = _mock_response(200, {
+            "trackId": "ABC123",
+            "codigo": 1,
+            "estado": "Aceptado",
+            "rnc": "131880600",
+            "eNCF": "E310000000001",
+            "secuenciaUtilizada": False,
+            "fechaRecepcion": "2026-07-11T10:00:00",
+            "mensajes": []
+        })
+
+        result = query_result_by_trackid("ABC123", "test-token")
+
+        assert result["trackId"] == "ABC123"
+        assert result["codigo"] == 1
+        assert result["estado"] == "Aceptado"
+        mock_get.assert_called_once()
+
+    @patch("ecf_dgii_client.client.httpx.get")
+    def test_query_not_found(self, mock_get):
+        mock_get.return_value = _mock_response(200, {
+            "trackId": "XYZ",
+            "codigo": 0,
+            "estado": "No encontrado",
+            "rnc": "",
+            "eNCF": "",
+            "secuenciaUtilizada": False,
+            "fechaRecepcion": "",
+            "mensajes": []
+        })
+
+        result = query_result_by_trackid("XYZ", "test-token")
+
+        assert result["codigo"] == 0
+        assert result["estado"] == "No encontrado"
+
+
+class TestQueryTrackIds:
+    """Tests para query_trackids()."""
+
+    @patch("ecf_dgii_client.client.httpx.get")
+    def test_query_returns_list(self, mock_get):
+        mock_get.return_value = _mock_response(200, [
+            {"trackId": "T1", "estado": "Aceptado", "fechaRecepcion": "2026-07-11"},
+            {"trackId": "T2", "estado": "Rechazado", "fechaRecepcion": "2026-07-11"},
+        ])
+
+        result = query_trackids("131880600", "E310000000001", "test-token")
+
+        assert len(result) == 2
+        assert result[0]["trackId"] == "T1"
+        assert result[1]["estado"] == "Rechazado"
+
+    @patch("ecf_dgii_client.client.httpx.get")
+    def test_query_single_item_wrapped(self, mock_get):
+        mock_get.return_value = _mock_response(200, {
+            "trackId": "T1",
+            "estado": "Aceptado",
+            "fechaRecepcion": "2026-07-11"
+        })
+
+        result = query_trackids("131880600", "E310000000001", "test-token")
+
+        assert len(result) == 1
+        assert result[0]["trackId"] == "T1"
+
+
+class TestQueryStatus:
+    """Tests para query_status()."""
+
+    @patch("ecf_dgii_client.client.httpx.get")
+    def test_query_returns_status(self, mock_get):
+        mock_get.return_value = _mock_response(200, {
+            "codigo": 1,
+            "estado": "Aceptado",
+            "rncEmisor": "131880600",
+            "ncfElectronico": "E310000000001",
+            "montoTotal": 1000.00,
+            "totalITBIS": 180.00,
+            "fechaEmision": "2026-07-11",
+            "fechaFirma": "11-07-2026 10:00:00",
+            "rncComprador": "131880700",
+            "codigoSeguridad": "ABC123",
+            "idExtranjero": ""
+        })
+
+        result = query_status("131880600", "E310000000001", "test-token")
+
+        assert result["estado"] == "Aceptado"
+        assert float(result["montoTotal"]) == 1000.00
+        mock_get.assert_called_once()
+
+    @patch("ecf_dgii_client.client.httpx.get")
+    def test_query_with_optional_params(self, mock_get):
+        mock_get.return_value = _mock_response(200, {"codigo": 1, "estado": "Aceptado"})
+
+        query_status(
+            "131880600", "E310000000001", "test-token",
+            rnc_comprador="131880700", codigo_seguridad="ABC123",
+        )
+
+        call_params = mock_get.call_args.kwargs["params"]
+        assert call_params["rnccomprador"] == "131880700"
+        assert call_params["codigoseguridad"] == "ABC123"
+
+
+class TestSubmitRFCE:
+    """Tests para submit_rfce()."""
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_submit_rfce_returns_result(self, mock_post):
+        mock_post.return_value = _mock_response(200, {
+            "codigo": 1,
+            "estado": "Aceptado",
+            "mensajes": [],
+            "encf": "E320000000001",
+            "secuenciaUtilizada": False
+        })
+
+        result = submit_rfce(b"<RFCE/>", "test-token")
+
+        assert result["codigo"] == 1
+        assert result["encf"] == "E320000000001"
+        mock_post.assert_called_once()
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_submit_rfce_rejection(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "codigo": 2,
+            "estado": "Rechazado",
+            "mensajes": [{"codigo": "E01", "valor": "Estructura inválida"}],
+            "encf": "",
+            "secuenciaUtilizada": True
+        })
+
+        with pytest.raises(ECFRejectionError):
+            submit_rfce(b"<RFCE/>", "test-token")

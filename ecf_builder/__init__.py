@@ -1,0 +1,44 @@
+from lxml import etree
+from .builder import build_ecf31, build_ecf32, build_ecf33, build_ecf34
+from .validator import validate
+from .models import ECF31, ECF32, ECF33, ECF34
+from .exceptions import ECFBuilderError, ECFValidationError, ECFMissingFieldError
+
+
+def ecf31_to_xml(doc: ECF31, *, skip_validation: bool = False) -> bytes:
+    """Construye y valida un e-CF tipo 31. Devuelve XML en bytes."""
+    root = build_ecf31(doc)
+    if not skip_validation:
+        validate(root, 31)
+    return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+
+
+def ecf32_to_xml(doc: ECF32, *, skip_validation: bool = False) -> bytes:
+    """Construye y valida un e-CF tipo 32. Devuelve XML en bytes."""
+    root = build_ecf32(doc)
+    if not skip_validation:
+        validate(root, 32)
+    return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+
+
+def ecf33_to_xml(doc: ECF33, *, skip_validation: bool = False) -> bytes:
+    """Construye y valida un e-CF tipo 33 (Nota de Débito). Devuelve XML en bytes."""
+    root = build_ecf33(doc)
+    if not skip_validation:
+        validate(root, 33)
+    return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+
+
+def ecf34_to_xml(doc: ECF34, *, skip_validation: bool = False) -> bytes:
+    """Construye y valida un e-CF tipo 34 (Nota de Crédito). Devuelve XML en bytes."""
+    root = build_ecf34(doc)
+    if not skip_validation:
+        validate(root, 34)
+    return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+
+
+__all__ = [
+    "ecf31_to_xml", "ecf32_to_xml", "ecf33_to_xml", "ecf34_to_xml",
+    "ECF31", "ECF32", "ECF33", "ECF34",
+    "ECFBuilderError", "ECFValidationError", "ECFMissingFieldError",
+]
