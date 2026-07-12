@@ -7,7 +7,7 @@ sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
 pero este repositorio es independiente y no depende de ningún otro.
 
 ## Estado actual del proyecto
-**Última sesión — Fase 4 ✅ Completa.**
+**Última sesión — Fase 5 ✅ Completa.**
 
 - `ecf_signing/` — 4/4 tests en verde.
 - `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
@@ -19,15 +19,25 @@ pero este repositorio es independiente y no depende de ningún otro.
   - Consulta TrackIds por RNC+eNCF: `query_trackids()`
   - Consulta estado por RNC+eNCF: `query_status()`
   - Envío RFCE (tipo 32 < $250k): `submit_rfce()`
-- Tests: 34 passed, 1 skipped, 1 xfailed (certificado de test rechazado por DGII).
-- 5 endpoints verificados contra `Descripcion Tecnica Servicios DGII.pdf`
-  (ver auditoría de fuentes más abajo).
+- `ecf_data/` — Django models multi-tenant:
+  - `Tenant`: multi-tenant (RNC, razón social, ambiente pruebas/producción)
+  - `CertificadoDigital`: Fernet encryption para .p12 + password en reposo
+  - `SecuenciaNCF`: `reservar_siguiente_numero()` con `select_for_update()`
+  - `DocumentoECF`: máquina de estados (BORRADOR→FIRMADO→ENVIADO→ACEPTADO/RECHAZADO)
+  - Admin registrado para los 4 modelos
+  - Migración 0001 aplicada
+- Tests: 56 passed, 2 skipped, 1 xfailed.
+  - 1 skipped: `test_concurrent_reserves_no_duplicates` (requiere PostgreSQL para ROW-level locking real)
+  - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
+  - 1 xfailed: `test_full_auth_flow_with_test_cert` (certificado rechazado por DGII)
 
 Pendiente:
 - Obtener certificado de PSC autorizada para probar flujo completo.
 - Validar DigestValue contra pre-certificación real.
+- Migrar de SQLite a PostgreSQL para la integración con D'Yiya Restaurant OS.
+- Desarrollar DRF serializers + API REST para D'Yiya.
 
-## Fase actual: Fase 4 ✅ Completa — Builder tipos 33 y 34
+## Fase actual: Fase 5 ✅ Completa — Django models multi-tenant
 
 ## Auditoría de fuentes de endpoints (2026-07-11)
 
@@ -49,10 +59,11 @@ servicios distintos confirmados en secciones distintas del mismo PDF.
 RNC emisor + eNCF. No es una variación fabricada.
 
 ## Reglas fijas del proyecto (no cambian entre fases)
-- Stack: Python >=3.12, lxml, signxml, cryptography, pytest, httpx.
-- Nada de Django/DRF/PostgreSQL hasta que se indique explícitamente.
+- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, pytest-django.
+- SQLite para desarrollo. PostgreSQL para producción (migración futura con D'Yiya).
 - Nunca loguear, imprimir, ni exponer en mensajes de error: contraseñas
   de certificados, contenido de claves privadas, ni el .p12 en sí.
+- Certificados .p12 cifrados con Fernet (ECF_CERT_ENCRYPTION_KEY) en reposo.
 - Todo archivo de certificado (*.p12, *.pem) y cualquier .env va en
   .gitignore desde el primer commit.
 - No inventar la estructura de firma ni del XML de e-CF basándose en
@@ -119,6 +130,27 @@ RNC emisor + eNCF. No es una variación fabricada.
   HTTP. Expone `get_access_token()` como API de alto nivel. Los tests
   de integración están marcados con `pytest.mark.integration` y se
   saltan sin red o certificado.
+
+- **Django models multi-tenant (`ecf_data/`)**: Django 6.0.7 instalado.
+  App `ecf_data` con 4 modelos:
+  - `Tenant`: multi-tenant por RNC, con ambiente (PRUEBAS/PRODUCCION).
+  - `CertificadoDigital`: .p12 y password cifrados con Fernet simétrico
+    (`ECF_CERT_ENCRYPTION_KEY`). Helpers `encrypt_bytes`/`decrypt_bytes`.
+  - `SecuenciaNCF`: secuencias de numeración NCF por tipo de documento.
+    `reservar_siguiente_numero()` usa `select_for_update()` + `transaction.atomic()`.
+    Validación: rango_inicio < rango_fin, proximo_numero dentro del rango
+    (permite `rango_fin + 1` como sentinela de "agotada").
+  - `DocumentoECF`: máquina de estados con transiciones explícitas.
+    `xml_unsigned` y `xml_signed` como BinaryField (no se pierde encoding).
+    `xml_signed` nunca se expone en `__str__`.
+  - `SecuenciaNCF.save()` llama `full_clean()` para validación en creación
+    y actualización pública. `reservar_siguiente_numero()` bypassa esto con
+    `update_fields` directo después de incrementar.
+
+  **Concurrencia**: SQLite no soporta ROW-level locking real.
+  `select_for_update()` es efectivamente un no-op. El test de concurrencia
+  (`TestSecuenciaNCFConcurrency`) se salta en SQLite y corre
+  automáticamente en PostgreSQL cuando se migre a producción.
 
 ## Preguntas abiertas / pendientes de validar con el humano
 

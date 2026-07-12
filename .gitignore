@@ -16,3 +16,5 @@ venv/
 *.zip
 # XSD sueltos en raíz (los válidos están en xsd/)
 /*.xsd
+# SQLite (solo dev local)
+db.sqlite3
