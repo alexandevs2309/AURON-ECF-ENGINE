@@ -7,37 +7,31 @@ sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
 pero este repositorio es independiente y no depende de ningún otro.
 
 ## Estado actual del proyecto
-**Última sesión — Fase 5 ✅ Completa.**
+**Última sesión — Fase 6 ✅ Completa. API REST + JWT Auth.**
 
 - `ecf_signing/` — 4/4 tests en verde.
 - `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
 - `test_integration_build_sign_validate.py` — 4/4 tests en verde (31, 32, 33, 34).
-- `ecf_dgii_client/` — cliente HTTP completo con httpx:
-  - Autenticación: `get_access_token()`
-  - Envío de e-CF: `submit_ecf()`
-  - Consulta resultado por TrackId: `query_result_by_trackid()`
-  - Consulta TrackIds por RNC+eNCF: `query_trackids()`
-  - Consulta estado por RNC+eNCF: `query_status()`
-  - Envío RFCE (tipo 32 < $250k): `submit_rfce()`
+- `ecf_dgii_client/` — cliente HTTP completo con httpx (5 endpoints).
 - `ecf_data/` — Django models multi-tenant:
-  - `Tenant`: multi-tenant (RNC, razón social, ambiente pruebas/producción)
-  - `CertificadoDigital`: Fernet encryption para .p12 + password en reposo
-  - `SecuenciaNCF`: `reservar_siguiente_numero()` con `select_for_update()`
-  - `DocumentoECF`: máquina de estados (BORRADOR→FIRMADO→ENVIADO→ACEPTADO/RECHAZADO)
-  - Admin registrado para los 4 modelos
-  - Migración 0001 aplicada
-- Tests: 56 passed, 2 skipped, 1 xfailed.
-  - 1 skipped: `test_concurrent_reserves_no_duplicates` (requiere PostgreSQL para ROW-level locking real)
-  - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
-  - 1 xfailed: `test_full_auth_flow_with_test_cert` (certificado rechazado por DGII)
+  - `Tenant`, `CertificadoDigital`, `SecuenciaNCF`, `DocumentoECF`
+  - Fernet encryption, select_for_update, máquina de estados
+  - Admin registrado, migración 0001 aplicada
+- `ecf_api/` — API REST completa con DRF:
+  - JWT Auth: `/api/auth/login/`, `/api/auth/refresh/`, `/api/auth/me/`
+  - CRUD: `/api/tenants/`, `/api/certificados/`, `/api/secuencias/`, `/api/documentos/`
+  - Acciones documentos: firmar, enviar, aceptar, rechazar, contingencia, consultar-estado
+  - Build XML: `POST /api/build/{31,32,33,34}/` — JSON → XML sin firmar
+  - Upload cert .p12 (base64) → cifrado Fernet automático
+  - SecuenciaNCF: `POST /api/secuencias/{id}/reservar/` → número NCF
+- Tests: 86 passed, 2 skipped, 1 xfailed (56 models + 30 API).
 
 Pendiente:
 - Obtener certificado de PSC autorizada para probar flujo completo.
-- Validar DigestValue contra pre-certificación real.
-- Migrar de SQLite a PostgreSQL para la integración con D'Yiya Restaurant OS.
-- Desarrollar DRF serializers + API REST para D'Yiya.
+- Migrar de SQLite a PostgreSQL para producción (D'Yiya).
+- Desarrollar frontend/POS que consuma la API.
 
-## Fase actual: Fase 5 ✅ Completa — Django models multi-tenant
+## Fase actual: Fase 6 ✅ Completa — API REST + JWT Auth
 
 ## Auditoría de fuentes de endpoints (2026-07-11)
 
@@ -59,7 +53,7 @@ servicios distintos confirmados en secciones distintas del mismo PDF.
 RNC emisor + eNCF. No es una variación fabricada.
 
 ## Reglas fijas del proyecto (no cambian entre fases)
-- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, pytest-django.
+- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, DRF 3.17, simplejwt 5.5.
 - SQLite para desarrollo. PostgreSQL para producción (migración futura con D'Yiya).
 - Nunca loguear, imprimir, ni exponer en mensajes de error: contraseñas
   de certificados, contenido de claves privadas, ni el .p12 en sí.
@@ -151,6 +145,24 @@ RNC emisor + eNCF. No es una variación fabricada.
   `select_for_update()` es efectivamente un no-op. El test de concurrencia
   (`TestSecuenciaNCFConcurrency`) se salta en SQLite y corre
   automáticamente en PostgreSQL cuando se migre a producción.
+
+- **API REST completa (`ecf_api/`)**: Django REST Framework 3.17 con JWT
+  (simplejwt 5.5). 4 ViewSets + 1 APIView + 3 auth endpoints.
+  - **JWT Auth**: Token de acceso (1h) + refresh (7d), sin blacklist.
+  - **CertificadoDigital upload**: acepta .p12 en base64 + password plano.
+    Se cifra inmediatamente con Fernet. El serializer de lectura NUNCA
+    devuelve certificado ni contraseña.
+  - **Build XML**: `POST /api/build/{tipo}/` construye XML desde JSON
+    usando los builders existentes (ecf_builder). Retorna XML string +
+    fecha_hora_firma.
+  - **Acciones de documento**: firmar, enviar, aceptar, rechazar,
+    contingencia, consultar-estado — cada una validando transiciones
+    de estado antes de ejecutar.
+  - **SecuenciaNCF.reservar**: acción custom que llama `reservar_siguiente_numero()`
+    y retorna el número reservado + si se agotó.
+  - **DRFBrowsableAPI**: solo habilitable con env `DRFBrowsable=1`.
+  - Tests en `tests/test_api.py`: 30 tests cubriendo auth CRUD, build
+    XML, upload cert, reservar NCF, lifecycle de documento.
 
 ## Preguntas abiertas / pendientes de validar con el humano
 
