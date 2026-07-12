@@ -26,6 +26,8 @@ from ecf_data.models import (
     WebhookSubscription,
 )
 
+from .webhooks import dispatch_webhooks
+
 from .serializers import (
     BatchEnviarSerializer,
     BuildECF31Serializer,
@@ -205,6 +207,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             doc.marcar_enviado(track_id)
             doc.dgii_response = result
             doc.save(update_fields=["dgii_response"])
+            dispatch_webhooks(doc, "enviado")
         except Exception as e:
             return Response(
                 {"error": f"Error al enviar a DGII: {e}"},
@@ -221,6 +224,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             doc.marcar_aceptado()
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        dispatch_webhooks(doc, "aceptado")
         return Response(DocumentoECFSerializer(doc).data)
 
     @action(detail=True, methods=["post"], url_path="rechazar")
@@ -231,6 +235,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             doc.marcar_rechazado(dgii_response=request.data.get("dgii_response"))
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        dispatch_webhooks(doc, "rechazado")
         return Response(DocumentoECFSerializer(doc).data)
 
     @action(detail=True, methods=["post"], url_path="contingencia")
@@ -260,11 +265,14 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             dgii_estado = result.get("estado", "").lower()
             if "aceptado" in dgii_estado:
                 doc.marcar_aceptado(dgii_response=result)
+                dispatch_webhooks(doc, "aceptado")
             elif "rechazado" in dgii_estado:
                 doc.marcar_rechazado(dgii_response=result)
+                dispatch_webhooks(doc, "rechazado")
             else:
                 doc.dgii_response = result
                 doc.save(update_fields=["dgii_response"])
+                dispatch_webhooks(doc, "consultar_estado")
         except Exception as e:
             return Response(
                 {"error": f"Error al consultar DGII: {e}"},
@@ -299,6 +307,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             doc.marcar_enviado(track_id)
             doc.dgii_response = result
             doc.save(update_fields=["dgii_response"])
+            dispatch_webhooks(doc, "enviado")
         except Exception as e:
             return Response(
                 {"error": f"Error al enviar RFCE a DGII: {e}"},
@@ -327,6 +336,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 doc.marcar_enviado(track_id)
                 doc.dgii_response = result
                 doc.save(update_fields=["dgii_response"])
+                dispatch_webhooks(doc, "enviado")
                 results.append({"id": doc.pk, "encf": doc.encf, "status": "enviado", "track_id": track_id})
             except Exception as e:
                 results.append({"id": doc.pk, "encf": doc.encf, "status": "error", "error": str(e)})

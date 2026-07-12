@@ -7,7 +7,7 @@ sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
 pero este repositorio es independiente y no depende de ningún otro.
 
 ## Estado actual del proyecto
-**Última sesión — Fase 8 ✅ Completa. Nuevos endpoints API.**
+**Última sesión — Webhook dispatch completo. 139 tests verdes.**
 
 - `ecf_signing/` — 4/4 tests en verde.
 - `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
@@ -34,22 +34,23 @@ pero este repositorio es independiente y no depende de ningún otro.
   - Build XML: `POST /api/build/{31,32,33,34}/` — JSON → XML sin firmar
   - Upload cert .p12 (base64) → cifrado Fernet automático
   - SecuenciaNCF: `POST /api/secuencias/{id}/reservar/` → número NCF
-- Tests: 126 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
-  - Concurrency test corre y pasa en PostgreSQL.
-  - 39 tests nuevos para Fase 8 (receptor, catálogos, export, webhooks, RFCE, batch).
+- `ecf_api/webhooks.py` — Dispatch de webhooks:
+  - `dispatch_webhooks(doc, event)` — POST a URLs suscritas tras cambio de estado
+  - Payload: evento + datos del documento + dgii_response
+  - Firma HMAC-SHA256 via `X-Webhook-Signature` header
+  - Manejo de timeout (5s) y errores, logging de fallos
+  - Dispatch automático en: enviar, rfce, batch_enviar, aceptar, rechazar, consultar_estado
+- Tests: 139 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
+  - 13 tests de webhook dispatch (unit + integración con API)
+  - 39 tests Fase 8 (receptor, catálogos, export, webhooks CRUD, RFCE, batch)
   - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
   - 1 xfailed: `test_full_auth_flow_with_test_cert` (certificado rechazado por DGII)
 - PostgreSQL 16 via Docker Compose (`docker-compose.yml` incluido).
 - Auto-detection: `settings.py` detecta PG automáticamente, fallback a SQLite.
-- **lxml `or` pattern**: `RecibirECFView` usa helper `_find()` con `is not None`
-  para evitar FutureWarning de lxml sobre truthiness de elementos vacíos.
-- `_get_fernet()` lee `ECF_CERT_ENCRYPTION_KEY` de `os.environ` como fallback
-  (necesario porque pytest-django carga settings antes de conftest.py).
 
 Pendiente:
 - Obtener certificado de PSC autorizada para probar flujo completo.
 - Desarrollar frontend/POS que consuma la API.
-- Webhook dispatch (envío POST a URLs suscritas al cambiar estado de docs).
 
 ## Fase actual: Fase 8 ✅ Completa — Nuevos endpoints API
 
@@ -201,6 +202,10 @@ RNC emisor + eNCF. No es una variación fabricada.
     completo de documentos de un tenant como JSON.
   - **Webhooks CRUD**: `/api/webhooks/` — suscripciones a notificaciones
     de cambio de estado. ModelSerializer con filtrado por tenant.
+  - **Webhook dispatch**: `ecf_api/webhooks.py` — `dispatch_webhooks(doc, event)`
+    envía POST con payload JSON + firma HMAC-SHA256 (`X-Webhook-Signature`).
+    Se ejecuta automáticamente tras: enviar, rfce, batch_enviar, aceptar,
+    rechazar, consultar_estado. Timeout 5s, manejo de errores con logging.
   - **SecuenciaNCF.reservar**: acción custom que llama `reservar_siguiente_numero()`
     y retorna el número reservado + si se agotó.
   - **DRFBrowsableAPI**: solo habilitable con env `DRFBrowsable=1`.
