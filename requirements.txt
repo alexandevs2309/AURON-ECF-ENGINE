@@ -1,0 +1,26 @@
+anyio==4.14.1
+asgiref==3.11.1
+certifi==2026.6.17
+cffi==2.1.0
+cryptography==49.0.0
+Django==6.0.7
+djangorestframework==3.17.1
+djangorestframework_simplejwt==5.5.1
+-e git+https://github.com/alexandevs2309/AURON-ECF-ENGINE.git@07f097f23b7aa8af6da8a1b5f9ad4be7d64ae125#egg=ecf_signing
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.18
+iniconfig==2.3.0
+lxml==6.1.1
+packaging==26.2
+pluggy==1.6.0
+psycopg2-binary==2.9.12
+pycparser==3.0
+Pygments==2.20.0
+PyJWT==2.13.0
+pytest==9.1.1
+pytest-django==4.12.0
+signxml==5.1.0
+sqlparse==0.5.5
+typing_extensions==4.16.0
