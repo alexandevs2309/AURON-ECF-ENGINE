@@ -7,36 +7,51 @@ sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
 pero este repositorio es independiente y no depende de ningún otro.
 
 ## Estado actual del proyecto
-**Última sesión — Fase 7 ✅ Completa. PostgreSQL migration.**
+**Última sesión — Fase 8 ✅ Completa. Nuevos endpoints API.**
 
 - `ecf_signing/` — 4/4 tests en verde.
 - `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
 - `test_integration_build_sign_validate.py` — 4/4 tests en verde (31, 32, 33, 34).
 - `ecf_dgii_client/` — cliente HTTP completo con httpx (5 endpoints).
-- `ecf_data/` — Django models multi-tenant:
+- `ecf_data/` — Django models multi-tenant (6 modelos):
   - `Tenant`, `CertificadoDigital`, `SecuenciaNCF`, `DocumentoECF`
+  - `DocumentoECFRecibido` — e-CFs recibidos de otros contribuyentes
+  - `WebhookSubscription` — suscripciones a notificaciones de estado
   - Fernet encryption con soporte `memoryview` (PostgreSQL `BinaryField`)
   - `select_for_update()` con test de concurrencia real en PostgreSQL
-  - Admin registrado, migración 0001 aplicada
+  - Admin registrado, migraciones 0001 y 0002 aplicadas
 - `ecf_api/` — API REST completa con DRF:
   - JWT Auth: `/api/auth/login/`, `/api/auth/refresh/`, `/api/auth/me/`
   - CRUD: `/api/tenants/`, `/api/certificados/`, `/api/secuencias/`, `/api/documentos/`
   - Acciones documentos: firmar, enviar, aceptar, rechazar, contingencia, consultar-estado
+  - **RFCE**: `POST /api/documentos/{id}/rfce/` — envía tipo 32 como RFCE
+  - **Batch enviar**: `POST /api/documentos/batch-enviar/` — envía múltiples docs firmados
+  - **Receptor**: `POST /api/recibir/` — recibe e-CF de otros contribuyentes (XML o base64)
+  - **Catálogos**: `GET /api/catalogos/`, `GET /api/catalogos/{nombre}/`
+  - **Export XML**: `GET /api/export/{id}/` — descarga XML de un documento
+  - **Historial**: `GET /api/export/historial/{tenant_id}/` — historial de docs como JSON
+  - **Webhooks CRUD**: `/api/webhooks/` — suscripciones a notificaciones de estado
   - Build XML: `POST /api/build/{31,32,33,34}/` — JSON → XML sin firmar
   - Upload cert .p12 (base64) → cifrado Fernet automático
   - SecuenciaNCF: `POST /api/secuencias/{id}/reservar/` → número NCF
-- Tests: 87 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
-  - Concurrency test ahora corre y pasa en PostgreSQL.
+- Tests: 126 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
+  - Concurrency test corre y pasa en PostgreSQL.
+  - 39 tests nuevos para Fase 8 (receptor, catálogos, export, webhooks, RFCE, batch).
   - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
   - 1 xfailed: `test_full_auth_flow_with_test_cert` (certificado rechazado por DGII)
 - PostgreSQL 16 via Docker Compose (`docker-compose.yml` incluido).
 - Auto-detection: `settings.py` detecta PG automáticamente, fallback a SQLite.
+- **lxml `or` pattern**: `RecibirECFView` usa helper `_find()` con `is not None`
+  para evitar FutureWarning de lxml sobre truthiness de elementos vacíos.
+- `_get_fernet()` lee `ECF_CERT_ENCRYPTION_KEY` de `os.environ` como fallback
+  (necesario porque pytest-django carga settings antes de conftest.py).
 
 Pendiente:
 - Obtener certificado de PSC autorizada para probar flujo completo.
 - Desarrollar frontend/POS que consuma la API.
+- Webhook dispatch (envío POST a URLs suscritas al cambiar estado de docs).
 
-## Fase actual: Fase 7 ✅ Completa — PostgreSQL Migration
+## Fase actual: Fase 8 ✅ Completa — Nuevos endpoints API
 
 ## Auditoría de fuentes de endpoints (2026-07-11)
 
@@ -131,7 +146,7 @@ RNC emisor + eNCF. No es una variación fabricada.
   saltan sin red o certificado.
 
 - **Django models multi-tenant (`ecf_data/`)**: Django 6.0.7 instalado.
-  App `ecf_data` con 4 modelos:
+  App `ecf_data` con 6 modelos:
   - `Tenant`: multi-tenant por RNC, con ambiente (PRUEBAS/PRODUCCION).
   - `CertificadoDigital`: .p12 y password cifrados con Fernet simétrico
     (`ECF_CERT_ENCRYPTION_KEY`). Helpers `encrypt_bytes`/`decrypt_bytes`.
@@ -142,6 +157,12 @@ RNC emisor + eNCF. No es una variación fabricada.
   - `DocumentoECF`: máquina de estados con transiciones explícitas.
     `xml_unsigned` y `xml_signed` como BinaryField (no se pierde encoding).
     `xml_signed` nunca se expone en `__str__`.
+  - `DocumentoECFRecibido`: e-CF recibidos de otros contribuyentes.
+    Parsea XML para extraer encf, rnc_emisor, monto_total, total_itbis.
+    Estados: recibido → validado/rechazado. `unique_together = (tenant, encf)`.
+  - `WebhookSubscription`: suscripciones a notificaciones de cambio de estado.
+    `events` como JSONField, `sign_payload()` con HMAC-SHA256.
+    `matches_event()` para verificar si un evento está suscrito.
   - `SecuenciaNCF.save()` llama `full_clean()` para validación en creación
     y actualización pública. `reservar_siguiente_numero()` bypassa esto con
     `update_fields` directo después de incrementar.
@@ -153,7 +174,7 @@ RNC emisor + eNCF. No es una variación fabricada.
   psycopg2 aisladas por proceso.
 
 - **API REST completa (`ecf_api/`)**: Django REST Framework 3.17 con JWT
-  (simplejwt 5.5). 4 ViewSets + 1 APIView + 3 auth endpoints.
+  (simplejwt 5.5). 5 ViewSets + 4 APIViews + 3 auth endpoints.
   - **JWT Auth**: Token de acceso (1h) + refresh (7d), sin blacklist.
   - **CertificadoDigital upload**: acepta .p12 en base64 + password plano.
     Se cifra inmediatamente con Fernet. El serializer de lectura NUNCA
@@ -164,11 +185,29 @@ RNC emisor + eNCF. No es una variación fabricada.
   - **Acciones de documento**: firmar, enviar, aceptar, rechazar,
     contingencia, consultar-estado — cada una validando transiciones
     de estado antes de ejecutar.
+  - **RFCE**: `POST /api/documentos/{id}/rfce/` — envía tipo 32 como RFCE
+    (facturas de consumo < $250k) vía `submit_rfce()`.
+  - **Batch enviar**: `POST /api/documentos/batch-enviar/` — envía múltiples
+    documentos firmados a DGII. Retorna resultados por documento.
+  - **Receptor**: `POST /api/recibir/` — recibe e-CF de otros contribuyentes.
+    Parsea XML (o base64), extrae datos del emisor, almacena en
+    `DocumentoECFRecibido`. Validación de duplicados por (tenant, encf).
+  - **Catálogos**: `GET /api/catalogos/` (lista) y `GET /api/catalogos/{nombre}/`
+    (detalle). Catálogos DGII: unidades_medida, tipos_pago, tipos_ingresos,
+    indicador_facturacion, indicador_bien_servicio, codigo_modificacion.
+  - **Export XML**: `GET /api/export/{id}/` — descarga el XML de un documento
+    como archivo adjunto.
+  - **Historial**: `GET /api/export/historial/{tenant_id}/` — historial
+    completo de documentos de un tenant como JSON.
+  - **Webhooks CRUD**: `/api/webhooks/` — suscripciones a notificaciones
+    de cambio de estado. ModelSerializer con filtrado por tenant.
   - **SecuenciaNCF.reservar**: acción custom que llama `reservar_siguiente_numero()`
     y retorna el número reservado + si se agotó.
   - **DRFBrowsableAPI**: solo habilitable con env `DRFBrowsable=1`.
-  -    Tests en `tests/test_api.py`: 30 tests cubriendo auth CRUD, build
+  - Tests en `tests/test_api.py`: 30 tests cubriendo auth CRUD, build
     XML, upload cert, reservar NCF, lifecycle de documento.
+  - Tests en `tests/test_fase8.py`: 39 tests cubriendo receptor,
+    catálogos, export, historial, webhooks, RFCE, batch.
 
 - **PostgreSQL 16 (`Fase 7`)**: Docker Compose con `postgres:16-alpine`.
   - `docker-compose.yml` en raíz del proyecto. `docker compose up -d` arranca PG.

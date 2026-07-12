@@ -19,12 +19,15 @@ from rest_framework.views import APIView
 from ecf_data.models import (
     CertificadoDigital,
     DocumentoECF,
+    DocumentoECFRecibido,
     EstadoDocumento,
     SecuenciaNCF,
     Tenant,
+    WebhookSubscription,
 )
 
 from .serializers import (
+    BatchEnviarSerializer,
     BuildECF31Serializer,
     BuildECF32Serializer,
     BuildECF33Serializer,
@@ -36,10 +39,13 @@ from .serializers import (
     DocumentoECFSerializer,
     EnviarDocumentoSerializer,
     FirmarDocumentoSerializer,
+    RecibirECFSerializer,
     ReservarNumeroSerializer,
+    RFCEDocumentoSerializer,
     SecuenciaNCFSerializer,
     TenantSerializer,
     UserSerializer,
+    WebhookSubscriptionSerializer,
 )
 
 
@@ -266,6 +272,71 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             )
         return Response(DocumentoECFSerializer(doc).data)
 
+    @action(detail=True, methods=["post"], url_path="rfce")
+    def rfce(self, request, pk=None):
+        """POST /api/documentos/{id}/rfce/ — envía tipo 32 como RFCE (facturas < $250k)."""
+        doc = self.get_object()
+
+        if doc.tipo_documento != 32:
+            return Response(
+                {"error": "RFCE solo aplica para facturas de consumo (tipo 32)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ser = RFCEDocumentoSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+
+        if not doc.xml_signed:
+            return Response(
+                {"error": "El documento no está firmado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            from ecf_dgii_client.client import submit_rfce
+            result = submit_rfce(bytes(doc.xml_signed), ser.validated_data["token"])
+            track_id = result.get("trackId", result.get("TrackId", ""))
+            doc.marcar_enviado(track_id)
+            doc.dgii_response = result
+            doc.save(update_fields=["dgii_response"])
+        except Exception as e:
+            return Response(
+                {"error": f"Error al enviar RFCE a DGII: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(DocumentoECFSerializer(doc).data)
+
+    @action(detail=False, methods=["post"], url_path="batch-enviar")
+    def batch_enviar(self, request):
+        """POST /api/documentos/batch-enviar/ — envía múltiples documentos firmados a DGII."""
+        ser = BatchEnviarSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+
+        doc_ids = ser.validated_data["documento_ids"]
+        token = ser.validated_data["token"]
+
+        docs = DocumentoECF.objects.filter(pk__in=doc_ids, estado=EstadoDocumento.FIRMADO)
+        results = []
+
+        for doc in docs:
+            try:
+                from ecf_dgii_client.client import submit_ecf
+                result = submit_ecf(bytes(doc.xml_signed), token)
+                track_id = result.get("trackId", result.get("TrackId", ""))
+                doc.marcar_enviado(track_id)
+                doc.dgii_response = result
+                doc.save(update_fields=["dgii_response"])
+                results.append({"id": doc.pk, "encf": doc.encf, "status": "enviado", "track_id": track_id})
+            except Exception as e:
+                results.append({"id": doc.pk, "encf": doc.encf, "status": "error", "error": str(e)})
+
+        return Response({
+            "total_enviados": sum(1 for r in results if r["status"] == "enviado"),
+            "total_errores": sum(1 for r in results if r["status"] == "error"),
+            "results": results,
+        })
+
 
 # ── Build XML ───────────────────────────────────────────────────────
 
@@ -388,3 +459,191 @@ class BuildXMLView(APIView):
                 {"error": f"Error al construir XML: {e}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+
+# ── Receptor de e-CFs ──────────────────────────────────────────────
+
+
+class RecibirECFView(APIView):
+    """POST /api/recibir/ — recibe un e-CF de otro contribuyente."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        ser = RecibirECFSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        tenant = get_object_or_404(Tenant, pk=ser.validated_data["tenant"])
+
+        import base64
+        xml_data = ser.validated_data["xml_signed"]
+        if ser.validated_data["formato"] == "base64":
+            try:
+                xml_bytes = base64.b64decode(xml_data)
+            except Exception:
+                return Response({"error": "base64 invalido."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            xml_bytes = xml_data.encode("utf-8")
+
+        try:
+            from lxml import etree
+            root = etree.fromstring(xml_bytes)
+            ns = {"ecf": "http://dgii.gov.do/ecf/v1"}
+
+            def _find(tag):
+                el = root.find(f".//ecf:{tag}", ns)
+                return el if el is not None else root.find(f".//{tag}")
+
+            encf_el = _find("Encf")
+            rnc_el = _find("RNCEmisor")
+            razon_el = _find("RazonSocialEmisor")
+            monto_el = _find("MontoTotal")
+            itbis_el = _find("TotalITBIS")
+            tipo_el = _find("TipoECF")
+            fecha_el = _find("FechaEmision")
+
+            encf = encf_el.text if encf_el is not None else ""
+            rnc_emisor = rnc_el.text if rnc_el is not None else ""
+            razon_social = razon_el.text if razon_el is not None else ""
+            monto_total = float(monto_el.text or 0) if monto_el is not None else 0
+            total_itbis = float(itbis_el.text or 0) if itbis_el is not None else 0
+            tipo_doc = int(tipo_el.text or 32) if tipo_el is not None else 32
+            fecha_str = fecha_el.text if fecha_el is not None else None
+
+            from datetime import datetime as dt
+            fecha_emision = None
+            if fecha_str:
+                for fmt in ("%d-%m-%Y", "%Y-%m-%d"):
+                    try:
+                        fecha_emision = dt.strptime(fecha_str, fmt).date()
+                        break
+                    except ValueError:
+                        continue
+        except Exception as e:
+            return Response({"error": f"Error al parsear XML: {e}"}, status=status.HTTP_400_BAD_REQUEST)
+
+        if DocumentoECFRecibido.objects.filter(tenant=tenant, encf=encf).exists():
+            return Response({"error": f"El e-CF {encf} ya fue recibido."}, status=status.HTTP_409_CONFLICT)
+
+        recibido = DocumentoECFRecibido.objects.create(
+            tenant=tenant, tipo_documento=tipo_doc, encf=encf,
+            rnc_emisor=rnc_emisor, razon_social_emisor=razon_social,
+            monto_total=monto_total, total_itbis=total_itbis,
+            xml_signed=xml_bytes, fecha_emision=fecha_emision, estado="recibido",
+        )
+        return Response({"id": recibido.pk, "encf": encf, "rnc_emisor": rnc_emisor, "estado": "recibido"},
+                        status=status.HTTP_201_CREATED)
+
+
+# ── Catálogos DGII ─────────────────────────────────────────────────
+
+
+CATALOGOS = {
+    "unidades_medida": [
+        {"codigo": 1, "nombre": "Unidad"}, {"codigo": 2, "nombre": "Gramos"},
+        {"codigo": 3, "nombre": "Kilogramos"}, {"codigo": 4, "nombre": "Litros"},
+        {"codigo": 5, "nombre": "Galones"}, {"codigo": 6, "nombre": "Onzas"},
+        {"codigo": 7, "nombre": "Metro"}, {"codigo": 8, "nombre": "Metro Cuadrado"},
+        {"codigo": 9, "nombre": "Metro Cubico"}, {"codigo": 10, "nombre": "Pieza"},
+        {"codigo": 11, "nombre": "Par"}, {"codigo": 12, "nombre": "Docena"},
+        {"codigo": 13, "nombre": "Quintal"}, {"codigo": 14, "nombre": "Tonelada"},
+        {"codigo": 15, "nombre": "Medio"},
+    ],
+    "tipos_pago": [
+        {"codigo": 1, "nombre": "Contado"}, {"codigo": 2, "nombre": "Credito"},
+        {"codigo": 3, "nombre": "Tarjeta Credito"}, {"codigo": 4, "nombre": "Tarjeta Debito"},
+        {"codigo": 5, "nombre": "Cheque"},
+    ],
+    "tipos_ingresos": [
+        {"codigo": "01", "nombre": "Ventas"}, {"codigo": "02", "nombre": "Servicios"},
+        {"codigo": "03", "nombre": "Both"},
+    ],
+    "indicador_facturacion": [
+        {"codigo": 1, "nombre": "Fisico"}, {"codigo": 2, "nombre": "Electronico"},
+    ],
+    "indicador_bien_servicio": [
+        {"codigo": 1, "nombre": "Bien"}, {"codigo": 2, "nombre": "Servicio"},
+    ],
+    "codigo_modificacion": [
+        {"codigo": 1, "nombre": "Anula"}, {"codigo": 2, "nombre": "Corrige Texto"},
+        {"codigo": 3, "nombre": "Corrige Montos"}, {"codigo": 4, "nombre": "Reemplazo"},
+        {"codigo": 5, "nombre": "Ref. Consumo"},
+    ],
+}
+
+
+class CatalogoView(APIView):
+    """GET /api/catalogos/ o GET /api/catalogos/{nombre}/"""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, nombre=None):
+        if nombre:
+            if nombre not in CATALOGOS:
+                return Response(
+                    {"error": f"Catalogo '{nombre}' no encontrado. Disponibles: {list(CATALOGOS.keys())}"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            return Response({"nombre": nombre, "items": CATALOGOS[nombre]})
+        return Response({"catalogos": list(CATALOGOS.keys())})
+
+
+# ── Export / Backup ─────────────────────────────────────────────────
+
+
+class ExportDocumentoView(APIView):
+    """GET /api/export/{id}/ — descarga el XML de un documento."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        doc = get_object_or_404(DocumentoECF, pk=pk)
+        xml_data = doc.xml_signed or doc.xml_unsigned
+        if not xml_data:
+            return Response({"error": "El documento no tiene XML."}, status=status.HTTP_404_NOT_FOUND)
+        from django.http import HttpResponse
+        resp = HttpResponse(bytes(xml_data), content_type="application/xml")
+        resp["Content-Disposition"] = f'attachment; filename="{doc.encf}.xml"'
+        return resp
+
+
+class ExportHistorialView(APIView):
+    """GET /api/export/historial/{tenant_id}/ — historial de docs como JSON."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, tenant_id):
+        tenant = get_object_or_404(Tenant, pk=tenant_id)
+        docs = DocumentoECF.objects.filter(tenant=tenant).order_by("-creado_en")
+        historial = []
+        for doc in docs:
+            historial.append({
+                "encf": doc.encf, "tipo_documento": doc.tipo_documento,
+                "estado": doc.estado, "track_id": doc.track_id,
+                "fecha_emision": doc.fecha_emision.isoformat(),
+                "creado_en": doc.creado_en.isoformat(),
+                "firmado_en": doc.firmado_en.isoformat() if doc.firmado_en else None,
+                "enviado_en": doc.enviado_en.isoformat() if doc.enviado_en else None,
+                "aceptado_en": doc.aceptado_en.isoformat() if doc.aceptado_en else None,
+                "rechazado_en": doc.rechazado_en.isoformat() if doc.rechazado_en else None,
+            })
+        from django.http import JsonResponse
+        return JsonResponse({
+            "tenant": {"id": tenant.pk, "rnc": tenant.rnc, "razon_social": tenant.razon_social},
+            "total_documentos": len(historial), "documentos": historial,
+        })
+
+
+# ── Webhooks ────────────────────────────────────────────────────────
+
+
+class WebhookViewSet(viewsets.ModelViewSet):
+    """CRUD de suscripciones a webhooks para notificaciones de estado."""
+    serializer_class = WebhookSubscriptionSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        qs = WebhookSubscription.objects.select_related("tenant")
+        tenant_id = self.request.query_params.get("tenant")
+        if tenant_id:
+            qs = qs.filter(tenant_id=tenant_id)
+        return qs

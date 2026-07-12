@@ -19,8 +19,9 @@ from django.utils import timezone
 
 def _get_fernet():
     """Devuelve una instancia Fernet con la llave de settings."""
+    import os
     from cryptography.fernet import Fernet
-    key = settings.ECF_CERT_ENCRYPTION_KEY
+    key = getattr(settings, "ECF_CERT_ENCRYPTION_KEY", "") or os.environ.get("ECF_CERT_ENCRYPTION_KEY", "")
     if not key:
         raise RuntimeError(
             "ECF_CERT_ENCRYPTION_KEY no está configurada. "
@@ -414,3 +415,96 @@ class DocumentoECF(models.Model):
         self.estado = EstadoDocumento.EN_CONTINGENCIA
         self.contingencia_en = timezone.now()
         self.save(update_fields=["estado", "contingencia_en"])
+
+
+class DocumentoECFRecibido(models.Model):
+    """e-CF recibido de otro contribuyente (receptor).
+
+    Almacena el XML firmado recibido, datos del emisor, y estado de
+    validación. El tenant receptor lo valida y almacena para su
+    contabilidad/reportes.
+    """
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="documentos_recibidos",
+    )
+    tipo_documento = models.IntegerField(choices=TipoDocumento.choices)
+    encf = models.CharField(max_length=13, db_index=True)
+    rnc_emisor = models.CharField(
+        max_length=11,
+        help_text="RNC del emisor del e-CF.",
+    )
+    razon_social_emisor = models.CharField(max_length=150, blank=True, default="")
+    monto_total = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0,
+    )
+    total_itbis = models.DecimalField(
+        max_digits=14, decimal_places=2, default=0,
+    )
+    estado = models.CharField(
+        max_length=20,
+        choices=[("recibido", "Recibido"), ("validado", "Validado"),
+                 ("rechazado", "Rechazado")],
+        default="recibido",
+    )
+    xml_signed = models.BinaryField(
+        help_text="XML firmado del e-CF recibido.",
+    )
+    dgii_response = models.JSONField(blank=True, null=True)
+    track_id = models.CharField(max_length=50, blank=True, default="")
+    fecha_emision = models.DateField(blank=True, null=True)
+    recibido_en = models.DateTimeField(auto_now_add=True)
+    validado_en = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        verbose_name = "e-CF Recibido"
+        verbose_name_plural = "e-CFs Recibidos"
+        unique_together = [("tenant", "encf")]
+        ordering = ["-recibido_en"]
+
+    def __str__(self):
+        return f"{self.encf} de {self.rnc_emisor} — {self.get_estado_display()}"
+
+
+class WebhookSubscription(models.Model):
+    """Suscripción a notificaciones de cambio de estado de e-CFs.
+
+    Cuando un documento cambia de estado (aceptado, rechazado, etc.),
+    se envía un POST a la URL suscrita con el payload del documento.
+    """
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="webhooks",
+    )
+    url = models.URLField(
+        help_text="URL que recibirá las notificaciones POST.",
+    )
+    events = models.JSONField(
+        default=list,
+        help_text="Lista de eventos: ['aceptado', 'rechazado', 'enviado', 'consultar_estado']",
+    )
+    secret = models.CharField(
+        max_length=200, blank=True, default="",
+        help_text="Secret para firmar payload HMAC-SHA256.",
+    )
+    activo = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Webhook Subscription"
+        verbose_name_plural = "Webhook Subscriptions"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.url} ({', '.join(self.events)})"
+
+    def matches_event(self, event: str) -> bool:
+        return event in self.events
+
+    def sign_payload(self, payload_bytes: bytes) -> str:
+        """Firma el payload con HMAC-SHA256 usando el secret."""
+        import hmac
+        import hashlib
+        if not self.secret:
+            return ""
+        return hmac.new(
+            self.secret.encode(), payload_bytes, hashlib.sha256,
+        ).hexdigest()

@@ -15,6 +15,7 @@ from ecf_data.models import (
     DocumentoECF,
     SecuenciaNCF,
     Tenant,
+    WebhookSubscription,
 )
 
 
@@ -296,3 +297,56 @@ class BuildECF34Serializer(serializers.Serializer):
     totales = TotalesSerializer()
     items = ItemSerializer(many=True)
     informacion_referencia = InformacionReferenciaSerializer()
+
+
+# ── RFCE ─────────────────────────────────────────────────────────────
+
+class RFCEDocumentoSerializer(serializers.Serializer):
+    """Input para la acción rfce (enviar tipo 32 como RFCE)."""
+    token = serializers.CharField(
+        help_text="Token de autenticación de la DGII (bearer).",
+    )
+
+
+# ── Receptor ────────────────────────────────────────────────────────
+
+class RecibirECFSerializer(serializers.Serializer):
+    """Input para recibir un e-CF de otro contribuyente."""
+    tenant = serializers.IntegerField(
+        help_text="ID del tenant receptor.",
+    )
+    xml_signed = serializers.CharField(
+        help_text="XML firmado del e-CF recibido (string o base64).",
+    )
+    formato = serializers.ChoiceField(
+        choices=["xml", "base64"],
+        default="xml",
+        help_text="Formato del campo xml_signed.",
+    )
+
+
+# ── Batch ────────────────────────────────────────────────────────────
+
+class BatchEnviarSerializer(serializers.Serializer):
+    """Input para enviar múltiples documentos a DGII de una vez."""
+    documento_ids = serializers.ListField(
+        child=serializers.IntegerField(),
+        min_length=1,
+        max_length=50,
+        help_text="Lista de IDs de documentos a enviar.",
+    )
+    token = serializers.CharField(
+        help_text="Token de autenticación de la DGII (bearer).",
+    )
+
+
+# ── Webhook ──────────────────────────────────────────────────────────
+
+class WebhookSubscriptionSerializer(serializers.ModelSerializer):
+    """CRUD serializer para suscripciones a webhooks."""
+    class Meta:
+        model = WebhookSubscription
+        fields = [
+            "id", "tenant", "url", "events", "secret", "activo", "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]

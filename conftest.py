@@ -9,6 +9,12 @@ import os
 import subprocess
 import time
 
+from cryptography.fernet import Fernet
+
+# Generate test encryption key if not set (before Django init)
+if not os.environ.get("ECF_CERT_ENCRYPTION_KEY"):
+    os.environ["ECF_CERT_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
+
 
 def _pg_is_available() -> bool:
     try:
