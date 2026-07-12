@@ -1,0 +1,50 @@
+"""
+Root conftest.py — Detects PostgreSQL before Django initializes.
+
+This file is loaded by pytest BEFORE tests/conftest.py and before
+Django settings are read. By setting env vars here, settings.py
+picks up PostgreSQL when available.
+"""
+import os
+import subprocess
+import time
+
+
+def _pg_is_available() -> bool:
+    try:
+        import psycopg2
+        conn = psycopg2.connect(
+            dbname="postgres",
+            user=os.environ.get("DB_USER", "auron"),
+            password=os.environ.get("DB_PASSWORD", "auron_dev_2026"),
+            host=os.environ.get("DB_HOST", "localhost"),
+            port=os.environ.get("DB_PORT", "5432"),
+        )
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
+# Only auto-detect if not explicitly told to use SQLite
+if os.environ.get("DB_ENGINE") != "django.db.backends.sqlite3":
+    if not _pg_is_available():
+        compose_path = os.path.join(os.path.dirname(__file__), "docker-compose.yml")
+        if os.path.exists(compose_path):
+            subprocess.run(
+                ["docker", "compose", "up", "-d"],
+                cwd=os.path.dirname(compose_path),
+                capture_output=True,
+            )
+            for _ in range(30):
+                time.sleep(1)
+                if _pg_is_available():
+                    break
+
+    if _pg_is_available():
+        os.environ.setdefault("DB_ENGINE", "django.db.backends.postgresql")
+        os.environ.setdefault("DB_NAME", "auron_ecf_test")
+        os.environ.setdefault("DB_USER", "auron")
+        os.environ.setdefault("DB_PASSWORD", "auron_dev_2026")
+        os.environ.setdefault("DB_HOST", "localhost")
+        os.environ.setdefault("DB_PORT", "5432")

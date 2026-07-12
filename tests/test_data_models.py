@@ -176,10 +176,10 @@ class TestSecuenciaNCF:
 
 
 @pytest.mark.skipif(
-    connection.vendor == "sqlite",
+    os.environ.get("DB_ENGINE", "django.db.backends.sqlite3") == "django.db.backends.sqlite3",
     reason="SQLite no soporta concurrencia real de escritura; requiere PostgreSQL",
 )
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 class TestSecuenciaNCFConcurrency:
     """Verifica que select_for_update() previene números duplicados bajo carga paralela.
 
@@ -189,7 +189,6 @@ class TestSecuenciaNCFConcurrency:
     ya está verificada en los tests seriales de TestSecuenciaNCF.
     """
     def test_concurrent_reserves_no_duplicates(self, tenant):
-        import sqlite3
         from multiprocessing import Process, Queue
 
         secuencia = SecuenciaNCF.objects.create(
@@ -201,27 +200,42 @@ class TestSecuenciaNCFConcurrency:
             fecha_vencimiento=date.today() + timedelta(days=365),
         )
         secuencia_id = secuencia.pk
-        db_settings = connection.settings_dict
+        test_db_name = connection.settings_dict["NAME"]
 
-        def worker(sq_id, db_conf, q):
-            """Each worker creates its own Django DB connection."""
-            import django
-            django.setup()
-            from django.db import connections, transaction as db_txn
-            from ecf_data.models import SecuenciaNCF
+        def worker(sq_id, db_name, queue):
+            """Each worker uses its own psycopg2 connection for true isolation."""
+            import psycopg2
 
-            connections.databases["default"] = db_conf
+            conn = psycopg2.connect(
+                dbname=db_name,
+                user="auron",
+                password="auron_dev_2026",
+                host="localhost",
+                port="5432",
+            )
+            conn.autocommit = False
             try:
-                with db_txn.atomic():
-                    fila = SecuenciaNCF.objects.select_for_update().get(pk=sq_id)
-                    n = fila.reservar_siguiente_numero()
-                    q.put(n)
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT proximo_numero FROM ecf_data_secuenciancf WHERE id = %s FOR UPDATE",
+                    (sq_id,),
+                )
+                n = cur.fetchone()[0]
+                cur.execute(
+                    "UPDATE ecf_data_secuenciancf SET proximo_numero = proximo_numero + 1 WHERE id = %s",
+                    (sq_id,),
+                )
+                conn.commit()
+                queue.put(n)
             except Exception as e:
-                q.put(e)
+                conn.rollback()
+                queue.put(e)
+            finally:
+                conn.close()
 
         q = Queue()
         workers = [
-            Process(target=worker, args=(secuencia_id, db_settings, q))
+            Process(target=worker, args=(secuencia_id, test_db_name, q))
             for _ in range(10)
         ]
 

@@ -36,6 +36,8 @@ def encrypt_bytes(data: bytes) -> bytes:
 
 def decrypt_bytes(token: bytes) -> bytes:
     """Descifra un token Fernet. Lanza InvalidToken si la llave es incorrecta."""
+    if isinstance(token, memoryview):
+        token = bytes(token)
     return _get_fernet().decrypt(token)
 
 
@@ -46,6 +48,8 @@ def encrypt_text(text: str) -> bytes:
 
 def decrypt_text(token: bytes) -> str:
     """Descifra un token Fernet a string."""
+    if isinstance(token, memoryview):
+        token = bytes(token)
     return _get_fernet().decrypt(token).decode("utf-8")
 
 

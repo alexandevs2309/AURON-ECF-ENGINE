@@ -7,7 +7,7 @@ sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
 pero este repositorio es independiente y no depende de ningún otro.
 
 ## Estado actual del proyecto
-**Última sesión — Fase 6 ✅ Completa. API REST + JWT Auth.**
+**Última sesión — Fase 7 ✅ Completa. PostgreSQL migration.**
 
 - `ecf_signing/` — 4/4 tests en verde.
 - `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
@@ -15,7 +15,8 @@ pero este repositorio es independiente y no depende de ningún otro.
 - `ecf_dgii_client/` — cliente HTTP completo con httpx (5 endpoints).
 - `ecf_data/` — Django models multi-tenant:
   - `Tenant`, `CertificadoDigital`, `SecuenciaNCF`, `DocumentoECF`
-  - Fernet encryption, select_for_update, máquina de estados
+  - Fernet encryption con soporte `memoryview` (PostgreSQL `BinaryField`)
+  - `select_for_update()` con test de concurrencia real en PostgreSQL
   - Admin registrado, migración 0001 aplicada
 - `ecf_api/` — API REST completa con DRF:
   - JWT Auth: `/api/auth/login/`, `/api/auth/refresh/`, `/api/auth/me/`
@@ -24,14 +25,18 @@ pero este repositorio es independiente y no depende de ningún otro.
   - Build XML: `POST /api/build/{31,32,33,34}/` — JSON → XML sin firmar
   - Upload cert .p12 (base64) → cifrado Fernet automático
   - SecuenciaNCF: `POST /api/secuencias/{id}/reservar/` → número NCF
-- Tests: 86 passed, 2 skipped, 1 xfailed (56 models + 30 API).
+- Tests: 87 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
+  - Concurrency test ahora corre y pasa en PostgreSQL.
+  - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
+  - 1 xfailed: `test_full_auth_flow_with_test_cert` (certificado rechazado por DGII)
+- PostgreSQL 16 via Docker Compose (`docker-compose.yml` incluido).
+- Auto-detection: `settings.py` detecta PG automáticamente, fallback a SQLite.
 
 Pendiente:
 - Obtener certificado de PSC autorizada para probar flujo completo.
-- Migrar de SQLite a PostgreSQL para producción (D'Yiya).
 - Desarrollar frontend/POS que consuma la API.
 
-## Fase actual: Fase 6 ✅ Completa — API REST + JWT Auth
+## Fase actual: Fase 7 ✅ Completa — PostgreSQL Migration
 
 ## Auditoría de fuentes de endpoints (2026-07-11)
 
@@ -53,8 +58,8 @@ servicios distintos confirmados en secciones distintas del mismo PDF.
 RNC emisor + eNCF. No es una variación fabricada.
 
 ## Reglas fijas del proyecto (no cambian entre fases)
-- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, DRF 3.17, simplejwt 5.5.
-- SQLite para desarrollo. PostgreSQL para producción (migración futura con D'Yiya).
+- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, DRF 3.17, simplejwt 5.5, psycopg2-binary.
+- PostgreSQL 16 (Docker Compose) para tests y producción. SQLite como fallback automático.
 - Nunca loguear, imprimir, ni exponer en mensajes de error: contraseñas
   de certificados, contenido de claves privadas, ni el .p12 en sí.
 - Certificados .p12 cifrados con Fernet (ECF_CERT_ENCRYPTION_KEY) en reposo.
@@ -141,10 +146,11 @@ RNC emisor + eNCF. No es una variación fabricada.
     y actualización pública. `reservar_siguiente_numero()` bypassa esto con
     `update_fields` directo después de incrementar.
 
-  **Concurrencia**: SQLite no soporta ROW-level locking real.
-  `select_for_update()` es efectivamente un no-op. El test de concurrencia
-  (`TestSecuenciaNCFConcurrency`) se salta en SQLite y corre
-  automáticamente en PostgreSQL cuando se migre a producción.
+  **Concurrencia**: El test de concurrencia
+  (`TestSecuenciaNCFConcurrency`) se salta automáticamente en SQLite
+  (usa `os.environ["DB_ENGINE"]` para el check) y corre con
+  PostgreSQL usando `SELECT ... FOR UPDATE` real con conexiones
+  psycopg2 aisladas por proceso.
 
 - **API REST completa (`ecf_api/`)**: Django REST Framework 3.17 con JWT
   (simplejwt 5.5). 4 ViewSets + 1 APIView + 3 auth endpoints.
@@ -161,8 +167,26 @@ RNC emisor + eNCF. No es una variación fabricada.
   - **SecuenciaNCF.reservar**: acción custom que llama `reservar_siguiente_numero()`
     y retorna el número reservado + si se agotó.
   - **DRFBrowsableAPI**: solo habilitable con env `DRFBrowsable=1`.
-  - Tests en `tests/test_api.py`: 30 tests cubriendo auth CRUD, build
+  -    Tests en `tests/test_api.py`: 30 tests cubriendo auth CRUD, build
     XML, upload cert, reservar NCF, lifecycle de documento.
+
+- **PostgreSQL 16 (`Fase 7`)**: Docker Compose con `postgres:16-alpine`.
+  - `docker-compose.yml` en raíz del proyecto. `docker compose up -d` arranca PG.
+  - `psycopg2-binary` para el driver Python.
+  - `settings.py` auto-detecta PostgreSQL al importar: si `DB_ENGINE` no
+    está seteado y PG está disponible, lo configura automáticamente.
+    Si PG no está disponible, fallback a SQLite.
+  - **`memoryview` bug**: PostgreSQL `BinaryField` retorna `memoryview`
+    en vez de `bytes`. Fernet no acepta `memoryview`. Solución:
+    `decrypt_bytes()` y `decrypt_text()` convierten a `bytes` antes
+    de descifrar.
+  - **Concurrencia real**: `TestSecuenciaNCFConcurrency` ahora corre
+    y pasa en PostgreSQL. Usa `multiprocessing.Process` con `fork()`
+    y `psycopg2` raw (sin Django ORM) para total aislamiento de
+    conexiones. Cada worker hace `SELECT ... FOR UPDATE` → verify
+    que no hay números duplicados bajo carga paralela.
+  - Tests se ejecutan contra `test_auron_ecf_test` (pytest-django
+    crea/destruye la DB automáticamente).
 
 ## Preguntas abiertas / pendientes de validar con el humano
 

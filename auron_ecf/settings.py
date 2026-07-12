@@ -7,6 +7,31 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# ── Auto-detect PostgreSQL ──────────────────────────────────────────
+# When DB_ENGINE is not explicitly set, probe for PostgreSQL and
+# configure it automatically. This ensures settings.py always picks
+# up the right backend even when pytest-django loads before conftest.py.
+if not os.environ.get("DB_ENGINE"):
+    try:
+        import psycopg2 as _pg
+
+        _conn = _pg.connect(
+            dbname="postgres",
+            user=os.environ.get("DB_USER", "auron"),
+            password=os.environ.get("DB_PASSWORD", "auron_dev_2026"),
+            host=os.environ.get("DB_HOST", "localhost"),
+            port=os.environ.get("DB_PORT", "5432"),
+        )
+        _conn.close()
+        os.environ["DB_ENGINE"] = "django.db.backends.postgresql"
+        os.environ.setdefault("DB_NAME", "auron_ecf_test")
+        os.environ.setdefault("DB_USER", "auron")
+        os.environ.setdefault("DB_PASSWORD", "auron_dev_2026")
+        os.environ.setdefault("DB_HOST", "localhost")
+        os.environ.setdefault("DB_PORT", "5432")
+    except Exception:
+        pass
+
 SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY",
     "django-insecure-dev-only-change-in-production",
