@@ -1,0 +1,50 @@
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# IDE
+.vscode/
+.idea/
+
+# Environment
+.env
+.env.*
+
+# Tests
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build
+dist/
+build/
+
+# OS
+.DS_Store
+Thumbs.db
+
+venv/
+.venv/
+env/
+
+__pycache__/
+*.py[cod]
+*.pyo
+
+.coverage
+.pytest_cache/
+htmlcov/
+
+db.sqlite3
+
+.env
+.env.*
+
+.vscode/
+.idea/
