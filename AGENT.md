@@ -7,7 +7,7 @@ sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
 pero este repositorio es independiente y no depende de ningún otro.
 
 ## Estado actual del proyecto
-**Última sesión — Webhook dispatch completo. 139 tests verdes.**
+**Última sesión — OpenAPI spec completa. 138 tests verdes.**
 
 - `ecf_signing/` — 4/4 tests en verde.
 - `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
@@ -40,7 +40,14 @@ pero este repositorio es independiente y no depende de ningún otro.
   - Firma HMAC-SHA256 via `X-Webhook-Signature` header
   - Manejo de timeout (5s) y errores, logging de fallos
   - Dispatch automático en: enviar, rfce, batch_enviar, aceptar, rechazar, consultar_estado
-- Tests: 139 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
+- OpenAPI 3.0.3 Schema (`drf-spectacular`):
+  - `schema.json` + `schema.yaml` — 28 paths, 37 schemas, 0 errors
+  - Swagger UI: `/api/docs/`, ReDoc: `/api/redoc/`
+  - Todos los endpoints documentados con summaries, tags, descriptions
+  - Tags: Auth, Tenants, Certificados, Secuencias NCF, Documentos e-CF,
+    Receptor, Build XML, Catálogos, Export, Webhooks
+  - Enum overrides: EstadoDocumento, EstadoCertificado, AmbienteDGII, TipoDocumento
+- Tests: 138 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
   - 13 tests de webhook dispatch (unit + integración con API)
   - 39 tests Fase 8 (receptor, catálogos, export, webhooks CRUD, RFCE, batch)
   - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
@@ -49,10 +56,26 @@ pero este repositorio es independiente y no depende de ningún otro.
 - Auto-detection: `settings.py` detecta PG automáticamente, fallback a SQLite.
 
 Pendiente:
+- **CRÍTICO**: Implementar aislamiento multi-tenant (decidir diseño User→Tenant)
 - Obtener certificado de PSC autorizada para probar flujo completo.
 - Desarrollar frontend/POS que consuma la API.
+- Exportar colección Postman desde schema OpenAPI
 
-## Fase actual: Fase 8 ✅ Completa — Nuevos endpoints API
+## Fase actual: Fase 8 ✅ Completa — Nuevos endpoints API + OpenAPI spec
+
+## Auditoría de multi-tenancy (2026-07-11)
+
+**Hallazgo CRÍTICO: NO existe aislamiento multi-tenant en la API.**
+
+- No hay relación User → Tenant (sin campo FK, middleware, ni JWT claim)
+- Todos los ViewSets exponen datos cross-tenant (13 vulnerabilidades):
+  - TenantViewSet, CertificadoDigitalViewSet, SecuenciaNCFViewSet, DocumentoECFViewSet: listan todos los registros
+  - Serializers接受 arbitrary `tenant` in body (puedes crear docs en cualquier tenant)
+  - ExportDocumentoView/ExportHistorialView: sin filtrado de tenant
+  - SSRF potencial via URLs de webhooks sin validación
+- `dispatch_webhooks()` filtra correctamente por `doc.tenant`
+- `CertificadoDigitalReadSerializer` omite cert content correctamente
+- **Pendiente decisión del usuario**: FK simple User→Tenant vs tabla multi-tenant UserTenant
 
 ## Auditoría de fuentes de endpoints (2026-07-11)
 
@@ -74,7 +97,7 @@ servicios distintos confirmados en secciones distintas del mismo PDF.
 RNC emisor + eNCF. No es una variación fabricada.
 
 ## Reglas fijas del proyecto (no cambian entre fases)
-- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, DRF 3.17, simplejwt 5.5, psycopg2-binary.
+- Stack: Python >=3.12, lxml, cryptography, pytest, httpx, Django 6.0.7, DRF 3.17, simplejwt 5.5, psycopg2-binary, drf-spectacular>=0.27.
 - PostgreSQL 16 (Docker Compose) para tests y producción. SQLite como fallback automático.
 - Nunca loguear, imprimir, ni exponer en mensajes de error: contraseñas
   de certificados, contenido de claves privadas, ni el .p12 en sí.

@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% block title %}Dashboard &mdash; AURON e-CF{% endblock %}
+{% block content %}
+<div class="mb-6">
+  <h1 class="text-2xl font-bold text-gray-900">Dashboard</h1>
+  <p class="text-sm text-gray-500 mt-1">Resumen de actividad de facturaci&oacute;n electr&oacute;nica</p>
+</div>
+
+<div id="stats-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 mb-8">
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Total Documentos</p>
+    <p id="stat-total" class="text-2xl font-bold text-gray-900 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Enviados</p>
+    <p id="stat-enviados" class="text-2xl font-bold text-blue-600 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Aceptados</p>
+    <p id="stat-aceptados" class="text-2xl font-bold text-green-600 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Rechazados</p>
+    <p id="stat-rechazados" class="text-2xl font-bold text-red-600 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Observados</p>
+    <p id="stat-observados" class="text-2xl font-bold text-yellow-600 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Pendientes</p>
+    <p id="stat-pendientes" class="text-2xl font-bold text-orange-500 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Errores</p>
+    <p id="stat-errores" class="text-2xl font-bold text-red-500 mt-1">-</p>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-4">
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Tiempo Promedio</p>
+    <p id="stat-tiempo" class="text-2xl font-bold text-gray-900 mt-1">-</p>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+  <div class="lg:col-span-2 bg-white rounded-xl border border-gray-200 p-5">
+    <h2 class="text-sm font-semibold text-gray-700 mb-4">Documentos por Estado (últimos 30 días)</h2>
+    <div class="relative" style="height:280px"><canvas id="chartEstados"></canvas></div>
+  </div>
+  <div class="bg-white rounded-xl border border-gray-200 p-5">
+    <h2 class="text-sm font-semibold text-gray-700 mb-4">Errores Recientes</h2>
+    <div id="errores-list" class="space-y-3 max-h-72 overflow-y-auto">
+      <p class="text-sm text-gray-400">Cargando...</p>
+    </div>
+  </div>
+</div>
+
+<div class="bg-white rounded-xl border border-gray-200 p-5">
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+    <h2 class="text-sm font-semibold text-gray-700">Documentos Recientes</h2>
+    <div class="flex flex-wrap gap-2">
+      <input id="f-estado" type="text" placeholder="Estado" class="text-xs border border-gray-300 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-primary-500 outline-none w-28">
+      <input id="f-encf" type="text" placeholder="eNCF" class="text-xs border border-gray-300 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-primary-500 outline-none w-28">
+      <input id="f-trackid" type="text" placeholder="TrackID" class="text-xs border border-gray-300 rounded-lg px-3 py-1.5 focus:ring-2 focus:ring-primary-500 outline-none w-28">
+      <button onclick="loadDocs()" class="text-xs bg-primary-600 text-white px-3 py-1.5 rounded-lg hover:bg-primary-700">Filtrar</button>
+    </div>
+  </div>
+  <div class="overflow-x-auto">
+    <table class="min-w-full text-sm">
+      <thead>
+        <tr class="border-b border-gray-200 text-left text-xs text-gray-500 uppercase">
+          <th class="px-3 py-2">eNCF</th>
+          <th class="px-3 py-2">Tipo</th>
+          <th class="px-3 py-2">Estado</th>
+          <th class="px-3 py-2">TrackID</th>
+          <th class="px-3 py-2">Fecha</th>
+        </tr>
+      </thead>
+      <tbody id="docs-table-body" class="divide-y divide-gray-100">
+        <tr><td colspan="5" class="px-3 py-6 text-center text-gray-400 text-sm">Cargando...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script>
+const ESTADO_COLORS = {
+  borrador:'#9ca3af', firmado:'#8b5cf6', enviado:'#3b82f6',
+  aceptado:'#22c55e', rechazado:'#ef4444', observado:'#eab308',
+  en_contingencia:'#f97316', anulado:'#6b7280',
+};
+const TIPO_LABELS = {31:'Factura CF',32:'Factura Consumo',33:'Nota Débito',34:'Nota Crédito',41:'Compras',43:'Gastos Menores',44:'Reg. Especiales',45:'Gubernamental',46:'Exportaciones',47:'Pagos Exterior'};
+
+let chartEstados = null;
+
+function estadoBadge(e) {
+  const c = {activo:'bg-green-100 text-green-800', vencido:'bg-red-100 text-red-800', revocado:'bg-gray-100 text-gray-700', aceptado:'bg-green-100 text-green-800', rechazado:'bg-red-100 text-red-800', enviado:'bg-blue-100 text-blue-800', borrador:'bg-gray-100 text-gray-600', firmado:'bg-purple-100 text-purple-800', observado:'bg-yellow-100 text-yellow-800', en_contingencia:'bg-orange-100 text-orange-800', anulado:'bg-gray-100 text-gray-600'};
+  return `<span class="inline-flex px-2 py-0.5 text-xs font-medium rounded-full ${c[e]||'bg-gray-100 text-gray-600'}">${e}</span>`;
+}
+
+async function loadStats() {
+  const res = await apiFetch('/api/ui/dashboard/');
+  if (!res) return;
+  const d = await res.json();
+  document.getElementById('stat-total').textContent = d.total ?? '-';
+  const pe = d.por_estado || {};
+  document.getElementById('stat-enviados').textContent = pe.enviado ?? 0;
+  document.getElementById('stat-aceptados').textContent = pe.aceptado ?? 0;
+  document.getElementById('stat-rechazados').textContent = pe.rechazado ?? 0;
+  document.getElementById('stat-observados').textContent = pe.observado ?? 0;
+  document.getElementById('stat-pendientes').textContent = (pe.firmado ?? 0) + (pe.borrador ?? 0);
+  document.getElementById('stat-errores').textContent = pe.rechazado ?? 0;
+  if (d.tiempo_promedio_segundos != null) {
+    const s = d.tiempo_promedio_segundos;
+    document.getElementById('stat-tiempo').textContent = s < 60 ? s.toFixed(1)+'s' : (s/60).toFixed(1)+'m';
+  }
+
+  // Chart
+  const labels = Object.keys(pe);
+  const values = Object.values(pe);
+  if (chartEstados) chartEstados.destroy();
+  chartEstados = new Chart(document.getElementById('chartEstados'), {
+    type: 'bar',
+    data: {
+      labels: labels,
+      datasets: [{
+        data: values,
+        backgroundColor: labels.map(l => ESTADO_COLORS[l] || '#9ca3af'),
+        borderRadius: 6, maxBarThickness: 48,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } },
+    },
+  });
+
+  // Errores
+  const errEl = document.getElementById('errores-list');
+  const errs = d.errores_recientes || [];
+  if (!errs.length) { errEl.innerHTML = '<p class="text-sm text-gray-400">Sin errores recientes</p>'; return; }
+  errEl.innerHTML = errs.map(e => `
+    <div class="bg-red-50 rounded-lg p-3">
+      <p class="text-xs font-mono text-red-700">${e.encf || ''}</p>
+      <p class="text-xs text-red-500 mt-0.5">${e.rechazado_en ? new Date(e.rechazado_en).toLocaleString('es-DO') : ''}</p>
+      <p class="text-xs text-gray-600 mt-1 line-clamp-2">${e.dgii_response ? JSON.stringify(e.dgii_response).substring(0,120) : ''}</p>
+    </div>
+  `).join('');
+}
+
+async function loadDocs() {
+  const params = new URLSearchParams();
+  const estado = document.getElementById('f-estado').value;
+  const encf = document.getElementById('f-encf').value;
+  const track = document.getElementById('f-trackid').value;
+  if (estado) params.set('estado', estado);
+  if (encf) params.set('encf', encf);
+  if (track) params.set('track_id', track);
+  const res = await apiFetch('/api/ui/historial/?' + params.toString());
+  if (!res) return;
+  const data = await res.json();
+  const docs = data.results || [];
+  const tbody = document.getElementById('docs-table-body');
+  if (!docs.length) { tbody.innerHTML = '<tr><td colspan="5" class="px-3 py-6 text-center text-gray-400 text-sm">Sin resultados</td></tr>'; return; }
+  tbody.innerHTML = docs.slice(0, 50).map(d => `
+    <tr class="hover:bg-gray-50">
+      <td class="px-3 py-2 font-mono text-xs">${d.encf}</td>
+      <td class="px-3 py-2 text-xs">${TIPO_LABELS[d.tipo_documento]||d.tipo_documento}</td>
+      <td class="px-3 py-2">${estadoBadge(d.estado)}</td>
+      <td class="px-3 py-2 font-mono text-xs">${d.track_id||'-'}</td>
+      <td class="px-3 py-2 text-xs">${d.fecha_emision||''}</td>
+    </tr>
+  `).join('');
+}
+
+loadStats();
+loadDocs();
+</script>
+{% endblock %}

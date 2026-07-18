@@ -8,6 +8,7 @@ Seguridad de certificados:
   las respuestas de la API.
 """
 from django.contrib.auth.models import User
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from ecf_data.models import (
@@ -149,12 +150,14 @@ class DocumentoECFSerializer(serializers.ModelSerializer):
             "track_id", "dgii_response",
             "fecha_emision", "creado_en", "firmado_en", "enviado_en",
             "aceptado_en", "rechazado_en", "contingencia_en",
+            "observado_en", "anulado_en",
             "certificado",
         ]
         read_only_fields = [
             "id", "estado", "track_id", "dgii_response",
             "creado_en", "firmado_en", "enviado_en",
             "aceptado_en", "rechazado_en", "contingencia_en",
+            "observado_en", "anulado_en",
         ]
 
 
@@ -167,6 +170,7 @@ class DocumentoECFDetailSerializer(DocumentoECFSerializer):
             "xml_unsigned_hex",
         ]
 
+    @extend_schema_field(serializers.CharField(help_text="XML unsigned en formato hexadecimal"))
     def get_xml_unsigned_hex(self, obj):
         if obj.xml_unsigned:
             return obj.xml_unsigned.hex()
@@ -190,6 +194,17 @@ class EnviarDocumentoSerializer(serializers.Serializer):
 class ConsultarEstadoSerializer(serializers.Serializer):
     """Input para consultar estado en DGII."""
     token = serializers.CharField()
+
+
+class AnularDocumentoSerializer(serializers.Serializer):
+    """Input para anular un e-CF aceptado."""
+    token = serializers.CharField(
+        help_text="Token de autenticación DGII.",
+    )
+    motivo = serializers.CharField(
+        max_length=200,
+        help_text="Motivo de la anulación (obligatorio).",
+    )
 
 
 # ── Builder serializers (para construir XML vía API) ────────────────

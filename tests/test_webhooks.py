@@ -18,10 +18,13 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from ecf_api.webhooks import _build_payload, dispatch_webhooks
+from ecf_api.idempotency import clear_all
 from ecf_data.models import (
     DocumentoECF,
     EstadoDocumento,
+    RolChoices,
     Tenant,
+    UserProfile,
     WebhookSubscription,
 )
 
@@ -239,6 +242,8 @@ class WebhookIntegrationTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
+        clear_all()
 
     @patch("ecf_api.webhooks.httpx.Client")
     def test_enviar_triggers_webhook(self, MockClient):

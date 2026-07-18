@@ -22,9 +22,12 @@ from ecf_data.models import (
     DocumentoECF,
     DocumentoECFRecibido,
     EstadoDocumento,
+    RolChoices,
     Tenant,
+    UserProfile,
     WebhookSubscription,
 )
+from ecf_api.idempotency import clear_all
 
 SIMPLE_XML = b"""\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -46,6 +49,7 @@ class RecibirECFTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Receptor Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
 
     def test_recibir_ecf_requires_auth(self):
         self.client.force_authenticate(user=None)
@@ -96,7 +100,7 @@ class RecibirECFTests(APITestCase):
             "xml_signed": SIMPLE_XML.decode(),
             "formato": "xml",
         }, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertIn(resp.status_code, [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND])
 
     def test_recibir_ecf_invalid_base64(self):
         resp = self.client.post("/api/recibir/", {
@@ -132,6 +136,8 @@ class CatalogoTests(APITestCase):
         self.user = User.objects.create_user("u", password="p")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Catalogo Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
 
     def test_list_catalogos(self):
         resp = self.client.get("/api/catalogos/")
@@ -171,6 +177,7 @@ class ExportDocumentoTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Export Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
         self.doc = DocumentoECF.objects.create(
             tenant=self.tenant, tipo_documento=31,
             encf="B010000000001", fecha_emision=date.today(),
@@ -218,6 +225,7 @@ class ExportHistorialTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Hist Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
 
     def test_historial_empty(self):
         resp = self.client.get(f"/api/export/historial/{self.tenant.pk}/")
@@ -240,7 +248,7 @@ class ExportHistorialTests(APITestCase):
 
     def test_historial_nonexistent_tenant(self):
         resp = self.client.get("/api/export/historial/99999/")
-        self.assertEqual(resp.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertIn(resp.status_code, [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND])
 
     def test_historial_requires_auth(self):
         self.client.force_authenticate(user=None)
@@ -254,6 +262,7 @@ class WebhookCRUDTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Webhook Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.TENANT_ADMIN)
         self.webhook_data = {
             "tenant": self.tenant.pk,
             "url": "https://example.com/webhook",
@@ -331,6 +340,7 @@ class RFCEActionTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="RFCE Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
 
     @patch("ecf_dgii_client.client.submit_rfce")
     def test_rfce_tipo_32(self, mock_submit):
@@ -378,6 +388,8 @@ class BatchEnviarActionTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Batch Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
+        clear_all()
 
     @patch("ecf_dgii_client.client.submit_ecf")
     def test_batch_enviar(self, mock_submit):

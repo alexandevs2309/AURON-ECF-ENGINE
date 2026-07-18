@@ -23,6 +23,8 @@ from ecf_data.models import (
     EstadoDocumento,
     SecuenciaNCF,
     Tenant,
+    UserProfile,
+    RolChoices,
     encrypt_bytes,
     encrypt_text,
 )
@@ -64,6 +66,8 @@ class AuthTests(APITestCase):
             username="testuser", password="testpass123",
             email="test@test.com",
         )
+        self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.SUPER_ADMIN)
         self.client = APIClient()
 
     def test_login_returns_tokens(self):
@@ -105,6 +109,8 @@ class TenantTests(APITestCase):
         self.user = User.objects.create_user("u", password="p")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        self.tenant_obj = Tenant.objects.create(rnc="999999999", razon_social="Admin Tenant")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant_obj, rol=RolChoices.SUPER_ADMIN)
         self.tenant_data = {
             "rnc": "101234567",
             "razon_social": "Restaurante Test SRL",
@@ -117,7 +123,7 @@ class TenantTests(APITestCase):
         self.assertEqual(resp.data["rnc"], "101234567")
 
     def test_list_tenants(self):
-        Tenant.objects.create(**self.tenant_data)
+        # setUp already created a tenant, verify it appears
         resp = self.client.get("/api/tenants/")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["count"], 1)
@@ -152,6 +158,7 @@ class CertificadoDigitalTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.TENANT_ADMIN)
 
         p12_data, self.key, self.cert = _create_test_p12_bytes()
         self.p12_b64 = base64.b64encode(p12_data).decode()
@@ -209,6 +216,7 @@ class SecuenciaNCFTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.TENANT_ADMIN)
         self.secuencia = SecuenciaNCF.objects.create(
             tenant=self.tenant,
             tipo_documento=31,
@@ -256,6 +264,7 @@ class DocumentoECFTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
         self.doc = DocumentoECF.objects.create(
             tenant=self.tenant,
             tipo_documento=32,
@@ -304,6 +313,8 @@ class BuildXMLTests(APITestCase):
         self.user = User.objects.create_user("u", password="p")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
         self.base_payload = {
             "encf": "B010000000001",
             "tipo_ingresos": "01",
@@ -403,6 +414,7 @@ class FullLifecycleTests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
+        UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
 
         p12_data, self.key, self.cert = _create_test_p12_bytes()
         self.cert_obj = CertificadoDigital.objects.create(

@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime, timezone
 from cryptography.hazmat.primitives.serialization.pkcs12 import load_key_and_certificates
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption
@@ -33,3 +34,42 @@ def load_p12(p12_bytes: bytes, password: str) -> tuple:
 def _private_format():
     from cryptography.hazmat.primitives.serialization import PrivateFormat
     return PrivateFormat.TraditionalOpenSSL
+
+
+def _load_cert(p12_bytes: bytes, password: str):
+    try:
+        private_key, cert, _ = load_key_and_certificates(
+            p12_bytes, password.encode()
+        )
+    except (ValueError, TypeError):
+        raise InvalidCertificatePasswordError(
+            "No se pudo abrir el certificado. Verifique la contraseña."
+        )
+    return private_key, cert
+
+
+def get_thumbprint(p12_bytes: bytes, password: str) -> str:
+    """SHA-1 thumbprint of the DER-encoded certificate as uppercase hex."""
+    _, cert = _load_cert(p12_bytes, password)
+    der = cert.public_bytes(Encoding.DER)
+    return hashlib.sha1(der).hexdigest().upper()
+
+
+def get_cert_info(p12_bytes: bytes, password: str) -> dict:
+    """Return certificate metadata including thumbprint."""
+    _, cert = _load_cert(p12_bytes, password)
+
+    from cryptography.x509.oid import NameOID
+    subject_cn = next((a.value for a in cert.subject if a.oid == NameOID.COMMON_NAME), None)
+    issuer_cn = next((a.value for a in cert.issuer if a.oid == NameOID.COMMON_NAME), None)
+
+    now = datetime.now(timezone.utc)
+    return {
+        "thumbprint": get_thumbprint(p12_bytes, password),
+        "subject_cn": subject_cn,
+        "issuer_cn": issuer_cn,
+        "serial_number": format(cert.serial_number, "X"),
+        "not_valid_before": cert.not_valid_before_utc.isoformat(),
+        "not_valid_after": cert.not_valid_after_utc.isoformat(),
+        "is_expired": cert.not_valid_after_utc < now,
+    }

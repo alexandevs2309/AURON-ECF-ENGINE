@@ -21,3 +21,19 @@ class TrackIdQueryError(DGIIClientError):
 
 class RNCESubmitError(DGIIClientError):
     """Error al enviar Resumen de Factura de Consumo (RFCE)."""
+
+
+class TemporaryDGIIError(DGIIClientError):
+    """Error temporal/transitorio de la DGII. Reintentable (timeout, 5xx, red)."""
+    def __init__(self, message, retry_after=None, status_code=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.status_code = status_code
+
+
+class PermanentRejectionError(DGIIClientError):
+    """Rechazo permanente de la DGII. NO reintentable (4xx con error de negocio)."""
+    def __init__(self, message, status_code=None, dgii_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.dgii_code = dgii_code

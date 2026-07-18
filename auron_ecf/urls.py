@@ -16,8 +16,15 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import include, path
+from ecf_api import frontend_views
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/', include('ecf_api.urls')),
+    path('login/', frontend_views.login_view, name='login'),
+    path('', frontend_views.dashboard_view, name='home'),
+    path('ui/dashboard/', frontend_views.dashboard_view, name='ui_dashboard'),
+    path('ui/certificados/', frontend_views.certificados_view, name='ui_certificados'),
+    path('ui/historial/', frontend_views.historial_view, name='ui_historial'),
+    path('ui/alertas/', frontend_views.alertas_view, name='ui_alertas'),
 ]

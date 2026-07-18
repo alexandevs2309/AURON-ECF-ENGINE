@@ -86,10 +86,12 @@ class EstadoDocumento(models.TextChoices):
     """Estados del documento e-CF — máquina de estados.
 
     Transiciones válidas:
-    BORRADOR → FIRMADO → ENVIADO → ACEPTADO
+    BORRADOR → FIRMADO → ENVIADO → ACEPTADO → ANULADO
                                  → RECHAZADO
-    BORRADOR → EN_CONTINGENCIA → ENVIADO → ACEPTADO
+                                 → OBSERVADO
+    BORRADOR → EN_CONTINGENCIA → ENVIADO → ACEPTADO → ANULADO
                                           → RECHAZADO
+                                          → OBSERVADO
     """
     BORRADOR = "borrador", "Borrador"
     FIRMADO = "firmado", "Firmado"
@@ -97,12 +99,22 @@ class EstadoDocumento(models.TextChoices):
     ACEPTADO = "aceptado", "Aceptado"
     RECHAZADO = "rechazado", "Rechazado"
     EN_CONTINGENCIA = "en_contingencia", "En Contingencia"
+    OBSERVADO = "observado", "Observado"
+    ANULADO = "anulado", "Anulado"
 
 
 class EstadoCertificado(models.TextChoices):
     ACTIVO = "activo", "Activo"
     VENCIDO = "vencido", "Vencido"
     REVOCADO = "revocado", "Revocado"
+
+
+class RolChoices(models.TextChoices):
+    """Roles de usuario dentro de un tenant."""
+    SUPER_ADMIN = "super_admin", "Super Administrador"
+    TENANT_ADMIN = "tenant_admin", "Administrador Tenant"
+    EMISOR = "emisor", "Emisor"
+    LECTOR = "lector", "Lector"
 
 
 # ── Modelos ─────────────────────────────────────────────────────────
@@ -300,10 +312,12 @@ class DocumentoECF(models.Model):
     """Documento e-CF emitido por un tenant.
 
     Máquina de estados:
-    BORRADOR → FIRMADO → ENVIADO → ACEPTADO
+    BORRADOR → FIRMADO → ENVIADO → ACEPTADO → ANULADO
                                 → RECHAZADO
-    BORRADOR → EN_CONTINGENCIA → ENVIADO → ACEPTADO
+                                → OBSERVADO
+    BORRADOR → EN_CONTINGENCIA → ENVIADO → ACEPTADO → ANULADO
                                           → RECHAZADO
+                                          → OBSERVADO
 
     Campos de XML:
     - xml_unsigned: XML construido por ecf_builder (sin firmar).
@@ -342,6 +356,8 @@ class DocumentoECF(models.Model):
     aceptado_en = models.DateTimeField(blank=True, null=True)
     rechazado_en = models.DateTimeField(blank=True, null=True)
     contingencia_en = models.DateTimeField(blank=True, null=True)
+    observado_en = models.DateTimeField(blank=True, null=True)
+    anulado_en = models.DateTimeField(blank=True, null=True)
     # ── Referencia a certificado usado para firmar ──
     certificado = models.ForeignKey(
         CertificadoDigital, on_delete=models.SET_NULL,
@@ -377,7 +393,7 @@ class DocumentoECF(models.Model):
         ])
 
     def marcar_enviado(self, track_id: str):
-        if self.estado not in (EstadoDocumento.FIRMADO, EstadoDocumento.EN_CONTINGENCIA):
+        if self.estado not in (EstadoDocumento.FIRMADO, EstadoDocumento.EN_CONTINGENCIA, EstadoDocumento.RECHAZADO):
             raise ValueError(
                 f"No se puede enviar: estado actual es '{self.get_estado_display()}'."
             )
@@ -415,6 +431,154 @@ class DocumentoECF(models.Model):
         self.estado = EstadoDocumento.EN_CONTINGENCIA
         self.contingencia_en = timezone.now()
         self.save(update_fields=["estado", "contingencia_en"])
+
+    def marcar_para_reenvio(self):
+        """RECHAZADO → FIRMADO: prepara un documento rechazado para reenvío.
+
+        El documento vuelve a estado FIRMADO para ser re-firmado y re-enviado.
+        Solo aplica a documentos en estado RECHAZADO.
+        """
+        if self.estado != EstadoDocumento.RECHAZADO:
+            raise ValueError(
+                f"No se puede preparar para reenvío: estado actual es "
+                f"'{self.get_estado_display()}'. Solo documentos rechazados."
+            )
+        self.estado = EstadoDocumento.FIRMADO
+        self.track_id = ""
+        self.dgii_response = None
+        self.rechazado_en = None
+        self.enviado_en = None
+        self.save(update_fields=[
+            "estado", "track_id", "dgii_response", "rechazado_en", "enviado_en",
+        ])
+
+    def marcar_observado(self, dgii_response: dict | None = None):
+        """ENVIADO → OBSERVADO: La DGII puso el documento en observación."""
+        if self.estado != EstadoDocumento.ENVIADO:
+            raise ValueError(
+                f"No se puede marcar como observado: estado actual es "
+                f"'{self.get_estado_display()}', se esperaba 'Enviado a DGII'."
+            )
+        self.estado = EstadoDocumento.OBSERVADO
+        self.observado_en = timezone.now()
+        self.dgii_response = dgii_response
+        self.save(update_fields=["estado", "observado_en", "dgii_response"])
+
+    def marcar_anulado(self, motivo: str = "", dgii_response: dict | None = None):
+        """ACEPTADO → ANULADO: El contribuyente anula un e-CF ya aceptado.
+
+        La anulación es irreversible. Solo aplica a documentos en estado ACEPTADO.
+        Requiere motivo obligatorio.
+        """
+        if self.estado != EstadoDocumento.ACEPTADO:
+            raise ValueError(
+                f"No se puede anular: estado actual es "
+                f"'{self.get_estado_display()}', se esperaba 'Aceptado'."
+            )
+        if not motivo:
+            raise ValueError("El motivo de anulación es obligatorio.")
+        self.estado = EstadoDocumento.ANULADO
+        self.anulado_en = timezone.now()
+        self.dgii_response = dgii_response or {"anulacion": {"motivo": motivo}}
+        self.save(update_fields=["estado", "anulado_en", "dgii_response"])
+
+
+class UserProfile(models.Model):
+    """Perfil de usuario Django vinculado a un tenant.
+
+    Cada usuario del sistema pertenece a un tenant y tiene un rol
+    que determina sus permisos.
+    """
+    user = models.OneToOneField(
+        "auth.User", on_delete=models.CASCADE, related_name="profile",
+    )
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="usuarios",
+    )
+    rol = models.CharField(
+        max_length=20, choices=RolChoices.choices,
+        default=RolChoices.LECTOR,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Perfil de Usuario"
+        verbose_name_plural = "Perfiles de Usuarios"
+        unique_together = [("user", "tenant")]
+        ordering = ["user__username"]
+
+    def __str__(self):
+        return f"{self.user.username} — {self.get_rol_display()} ({self.tenant.rnc})"
+
+    @property
+    def is_super_admin(self):
+        return self.rol == RolChoices.SUPER_ADMIN
+
+    @property
+    def is_tenant_admin(self):
+        return self.rol == RolChoices.TENANT_ADMIN
+
+    @property
+    def is_emisor(self):
+        return self.rol in (RolChoices.EMISOR, RolChoices.TENANT_ADMIN, RolChoices.SUPER_ADMIN)
+
+    @property
+    def is_lector(self):
+        return True  # Todos pueden leer
+
+
+class AuditLog(models.Model):
+    """Registro de auditoría de acciones en el sistema.
+
+    Registra quién hizo qué, cuándo, y desde qué IP.
+    Nunca almacena datos sensibles (passwords, tokens, certificados).
+    """
+    user = models.ForeignKey(
+        "auth.User", on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="audit_logs",
+    )
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="audit_logs",
+    )
+    action = models.CharField(
+        max_length=50,
+        help_text="Acción realizada: create, update, delete, sign, send, reject, etc.",
+    )
+    resource_type = models.CharField(
+        max_length=100,
+        help_text="Tipo de recurso afectado: DocumentoECF, CertificadoDigital, etc.",
+    )
+    resource_id = models.PositiveIntegerField(
+        null=True, blank=True,
+        help_text="ID del recurso afectado.",
+    )
+    changes = models.JSONField(
+        blank=True, null=True,
+        help_text="Cambios realizados: {\"field\": {\"old\": x, \"new\": y}}",
+    )
+    ip_address = models.GenericIPAddressField(
+        null=True, blank=True,
+    )
+    user_agent = models.CharField(
+        max_length=500, blank=True, default="",
+    )
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = "Audit Log"
+        verbose_name_plural = "Audit Logs"
+        ordering = ["-timestamp"]
+        indexes = [
+            models.Index(fields=["tenant", "action", "timestamp"]),
+            models.Index(fields=["user", "timestamp"]),
+            models.Index(fields=["resource_type", "resource_id"]),
+        ]
+
+    def __str__(self):
+        user_str = self.user.username if self.user else "system"
+        return f"[{self.timestamp:%Y-%m-%d %H:%M}] {user_str} — {self.action} {self.resource_type}#{self.resource_id}"
 
 
 class DocumentoECFRecibido(models.Model):
@@ -463,6 +627,53 @@ class DocumentoECFRecibido(models.Model):
 
     def __str__(self):
         return f"{self.encf} de {self.rnc_emisor} — {self.get_estado_display()}"
+
+
+class AlertType(models.TextChoices):
+    CERT_EXPIRING = "cert_expiring", "Certificado por vencer"
+    CERT_EXPIRED = "cert_expired", "Certificado vencido"
+    CERT_REVOKED = "cert_revoked", "Certificado revocado"
+    DGII_DOWN = "dgii_down", "DGII fuera de servicio"
+    RETRY_EXHAUSTED = "retry_exhausted", "Reintentos agotados"
+    INVALID_SIGNATURE = "invalid_signature", "Firma inválida"
+    REPETITIVE_ERRORS = "repetitive_errors", "Errores repetitivos"
+
+
+class AlertSeverity(models.TextChoices):
+    CRITICAL = "critical", "Crítico"
+    WARNING = "warning", "Advertencia"
+    INFO = "info", "Información"
+
+
+class Alert(models.Model):
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="alertas",
+    )
+    alert_type = models.CharField(max_length=30, choices=AlertType.choices)
+    severity = models.CharField(
+        max_length=10, choices=AlertSeverity.choices,
+        default=AlertSeverity.WARNING,
+    )
+    title = models.CharField(max_length=200)
+    message = models.TextField()
+    resource_type = models.CharField(max_length=50, blank=True, default="")
+    resource_id = models.PositiveIntegerField(null=True, blank=True)
+    acknowledged = models.BooleanField(default=False)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Alerta"
+        verbose_name_plural = "Alertas"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"[{self.severity}] {self.title}"
+
+    def acknowledge(self):
+        self.acknowledged = True
+        self.acknowledged_at = timezone.now()
+        self.save(update_fields=["acknowledged", "acknowledged_at"])
 
 
 class WebhookSubscription(models.Model):

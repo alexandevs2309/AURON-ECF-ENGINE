@@ -15,7 +15,10 @@ from .exceptions import (
     ECFSubmitError,
     ECFRejectionError,
     TrackIdQueryError,
+    TemporaryDGIIError,
+    PermanentRejectionError,
 )
+from .retry import retry_dgii
 
 __all__ = [
     "get_access_token",
@@ -32,4 +35,7 @@ __all__ = [
     "ECFSubmitError",
     "ECFRejectionError",
     "TrackIdQueryError",
+    "TemporaryDGIIError",
+    "PermanentRejectionError",
+    "retry_dgii",
 ]

@@ -23,12 +23,15 @@ from .exceptions import (
     ECFSubmitError,
     ECFRejectionError,
     TrackIdQueryError,
+    PermanentRejectionError,
 )
+from .retry import retry_dgii
 
 TESTECF_BASE = "https://ecf.dgii.gov.do/testecf"
 SEED_ENDPOINT = "/autenticacion/api/autenticacion/semilla"
 VALIDATE_ENDPOINT = "/autenticacion/api/autenticacion/validarsemilla"
 RECEIVE_ECF_ENDPOINT = "/recepcion/api/facturaselectronicas"
+ANULAR_ENDPOINT = "/recepcion/api/anulacion"
 QUERY_RESULT_ENDPOINT = "/consultaresultado/api/consultas/estado"
 QUERY_TRACKIDS_ENDPOINT = "/consultatrackids/api/trackids/consulta"
 QUERY_STATUS_ENDPOINT = "/consultaestado/api/consultas/estado"
@@ -67,6 +70,7 @@ def get_access_token(
     return token
 
 
+@retry_dgii()
 def _fetch_seed(base_url: str, timeout: float) -> bytes:
     """Paso 1: obtiene el XML de semilla de autenticación."""
     url = f"{base_url}{SEED_ENDPOINT}"
@@ -100,6 +104,7 @@ def _sign_seed(seed_xml: bytes, p12_bytes: bytes, password: str) -> bytes:
         raise SeedSignError(f"Error al firmar semilla: {exc}") from exc
 
 
+@retry_dgii()
 def _validate_seed(signed_xml: bytes, base_url: str, timeout: float) -> str:
     """Paso 3: envía la semilla firmada y obtiene el token."""
     url = f"{base_url}{VALIDATE_ENDPOINT}"
@@ -157,6 +162,7 @@ def _extract_token(resp: httpx.Response) -> str:
     raise SeedSignError(f"Respuesta vacía de la DGII (status {resp.status_code})")
 
 
+@retry_dgii()
 def submit_ecf(
     signed_xml: bytes,
     token: str,
@@ -196,14 +202,81 @@ def submit_ecf(
     except httpx.RequestError as exc:
         raise ECFSubmitError(f"Error de red al enviar e-CF: {exc}") from exc
 
-    if resp.status_code not in (200, 201, 400):
+    if resp.status_code >= 500:
         raise ECFSubmitError(
             f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}"
+        )
+    if resp.status_code not in (200, 201, 400):
+        raise PermanentRejectionError(
+            f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
 
     return _parse_response(resp, ECFRejectionError)
 
 
+@retry_dgii()
+def anular_ecf(
+    encf: str,
+    rnc_emisor: str,
+    motivo: str,
+    token: str,
+    *,
+    base_url: str = TESTECF_BASE,
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """Envía una solicitud de anulación de e-CF a la DGII.
+
+    Args:
+        encf: e-NCF del documento a anular.
+        rnc_emisor: RNC del emisor.
+        motivo: Motivo de la anulación.
+        token: Token de autenticación.
+        base_url: Base URL del ambiente.
+        timeout: Timeout en segundos.
+
+    Returns:
+        dict con respuesta de la DGII.
+
+    Raises:
+        ECFSubmitError: Error de red o HTTP.
+        ECFRejectionError: La DGII rechazó la anulación.
+    """
+    url = f"{base_url}{ANULAR_ENDPOINT}"
+    headers = {"Authorization": f"bearer {token}"}
+
+    payload = {
+        "encf": encf,
+        "rncEmisor": rnc_emisor,
+        "motivoAnulacion": motivo,
+    }
+
+    try:
+        resp = httpx.post(
+            url,
+            headers=headers,
+            json=payload,
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise ECFSubmitError(f"Timeout al anular e-CF: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise ECFSubmitError(f"Error de red al anular e-CF: {exc}") from exc
+
+    if resp.status_code >= 500:
+        raise ECFSubmitError(
+            f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}"
+        )
+    if resp.status_code not in (200, 201, 400):
+        raise ECFSubmitError(
+            f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}"
+        )
+
+    return _parse_response(resp, ECFRejectionError)
+
+
+@retry_dgii()
 def query_result_by_trackid(
     track_id: str,
     token: str,
@@ -249,6 +322,7 @@ def query_result_by_trackid(
     return _parse_response(resp, TrackIdQueryError)
 
 
+@retry_dgii()
 def query_trackids(
     rnc_emisor: str,
     encf: str,
@@ -295,6 +369,7 @@ def query_trackids(
     return _parse_response_list(resp)
 
 
+@retry_dgii()
 def query_status(
     rnc_emisor: str,
     ncf_electronico: str,
@@ -355,6 +430,7 @@ def query_status(
     return _parse_response(resp, TrackIdQueryError)
 
 
+@retry_dgii()
 def submit_rfce(
     signed_xml: bytes,
     token: str,
@@ -396,9 +472,14 @@ def submit_rfce(
     except httpx.RequestError as exc:
         raise ECFSubmitError(f"Error de red al enviar RFCE: {exc}") from exc
 
-    if resp.status_code not in (200, 201, 400):
+    if resp.status_code >= 500:
         raise ECFSubmitError(
             f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}"
+        )
+    if resp.status_code not in (200, 201, 400):
+        raise PermanentRejectionError(
+            f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
 
     return _parse_response(resp, ECFRejectionError)

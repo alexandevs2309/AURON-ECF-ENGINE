@@ -3,14 +3,22 @@ Vistas API para el motor e-CF.
 
 Endpoints principales:
 - /api/auth/         — JWT login/refresh
-- /api/tenants/      — CRUD tenants
+- /api/tenants/      — CRUD tenants (super_admin)
 - /api/certificados/ — Upload/manage certificados .p12
 - /api/secuencias/   — CRUD secuencias NCF + reservar número
 - /api/documentos/   — CRUD documentos + firmar + enviar + consultar
 - /api/build/        — Construir XML desde datos estructurados
+
+Seguridad multi-tenant:
+- Todos los viewsets filtran por request.tenant_id (inyectado por TenantMiddleware).
+- Los super_admin pueden acceder a cualquier tenant via query param ?tenant=X.
+- Las acciones de ciclo de vida verifican que el certificado pertenece al mismo tenant.
 """
+import logging
+
 from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema, extend_schema_view, OpenApiTypes
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -26,9 +34,26 @@ from ecf_data.models import (
     WebhookSubscription,
 )
 
+from rest_framework_simplejwt.views import (
+    TokenObtainPairView,
+    TokenRefreshView,
+)
+
+from .audit import log_action
+from .idempotency import check_idempotency, mark_submitted
+from ecf_dgii_client.rate_limiter import dgii_rate_limit
+from .permissions import (
+    IsEmisor,
+    IsLector,
+    IsSuperAdmin,
+    IsSuperAdminOrTenantAdmin,
+    TenantObjectPermission,
+    TenantViewPermission,
+)
 from .webhooks import dispatch_webhooks
 
 from .serializers import (
+    AnularDocumentoSerializer,
     BatchEnviarSerializer,
     BuildECF31Serializer,
     BuildECF32Serializer,
@@ -50,39 +75,133 @@ from .serializers import (
     WebhookSubscriptionSerializer,
 )
 
+logger = logging.getLogger(__name__)
+
+
+# ── Helper ───────────────────────────────────────────────────────────
+
+def _get_tenant_queryset(request, model_class, base_qs=None):
+    """Filtra un queryset por tenant del usuario autenticado.
+
+    super_admin: puede ver todo (filtra por ?tenant=X si se provee).
+    Otros roles: solo ven su propio tenant.
+    """
+    qs = base_qs or model_class.objects.all()
+    if hasattr(request, "user_profile") and request.user_profile is not None:
+        if request.user_profile.is_super_admin:
+            tenant_id = request.query_params.get("tenant")
+            if tenant_id:
+                qs = qs.filter(tenant_id=tenant_id)
+        else:
+            qs = qs.filter(tenant_id=request.user_profile.tenant_id)
+    else:
+        qs = qs.none()
+    return qs
+
 
 # ── Auth ─────────────────────────────────────────────────────────────
 
+@extend_schema(
+    summary="Usuario autenticado",
+    description="Retorna los datos del usuario actualmente autenticado vía JWT.",
+    tags=["Auth"],
+    responses={200: UserSerializer},
+)
 class CurrentUserView(APIView):
     """GET /api/auth/me/ — retorna el usuario autenticado."""
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        return Response(UserSerializer(request.user).data)
+        data = UserSerializer(request.user).data
+        if hasattr(request, "user_profile") and request.user_profile is not None:
+            data["profile"] = {
+                "tenant_id": request.user_profile.tenant_id,
+                "rol": request.user_profile.rol,
+                "tenant_rnc": request.user_profile.tenant.rnc,
+                "tenant_razon_social": request.user_profile.tenant.razon_social,
+            }
+        return Response(data)
+
+
+@extend_schema(
+    summary="Login — obtener token JWT",
+    description="Envía usuario y contraseña para obtener access y refresh tokens.",
+    tags=["Auth"],
+)
+class LoginView(TokenObtainPairView):
+    """POST /api/auth/login/ — JWT login."""
+    pass
+
+
+@extend_schema(
+    summary="Refrescar token JWT",
+    description="Envía refresh token para obtener un nuevo access token.",
+    tags=["Auth"],
+)
+class TokenRefreshViewSchema(TokenRefreshView):
+    """POST /api/auth/refresh/ — JWT refresh."""
+    pass
 
 
 # ── Tenant ───────────────────────────────────────────────────────────
 
+@extend_schema_view(
+    list=extend_schema(summary="Listar tenants", tags=["Tenants"]),
+    create=extend_schema(summary="Crear tenant", tags=["Tenants"]),
+    retrieve=extend_schema(summary="Detalle tenant", tags=["Tenants"]),
+    update=extend_schema(summary="Actualizar tenant", tags=["Tenants"]),
+    partial_update=extend_schema(summary="Actualizar tenant (parcial)", tags=["Tenants"]),
+    destroy=extend_schema(summary="Eliminar tenant", tags=["Tenants"]),
+)
 class TenantViewSet(viewsets.ModelViewSet):
-    """CRUD de tenants (empresas contribuyentes)."""
-    queryset = Tenant.objects.all()
+    """CRUD de tenants (empresas contribuyentes).
+
+    Solo super_admin puede crear/eliminar.
+    tenant_admin puede ver y actualizar su propio tenant.
+    """
     serializer_class = TenantSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, TenantViewPermission]
     filterset_fields = ["rnc", "ambiente", "activo"]
+
+    def get_queryset(self):
+        return _get_tenant_queryset(self.request, Tenant)
+
+    def perform_create(self, serializer):
+        tenant = serializer.save()
+        log_action(self.request, "create", "Tenant", tenant.pk,
+                   changes={"rnc": {"new": tenant.rnc}, "razon_social": {"new": tenant.razon_social}})
+
+    def perform_update(self, serializer):
+        old_data = {"razon_social": serializer.instance.razon_social}
+        tenant = serializer.save()
+        log_action(self.request, "update", "Tenant", tenant.pk,
+                   changes={"razon_social": {"old": old_data["razon_social"], "new": tenant.razon_social}})
+
+    def perform_destroy(self, instance):
+        log_action(self.request, "delete", "Tenant", instance.pk)
+        instance.delete()
 
 
 # ── CertificadoDigital ──────────────────────────────────────────────
 
+@extend_schema_view(
+    list=extend_schema(summary="Listar certificados", tags=["Certificados"]),
+    create=extend_schema(summary="Subir certificado .p12", tags=["Certificados"],
+        description="Acepta certificado .p12 en base64 + password. Se cifra inmediatamente con Fernet."),
+    retrieve=extend_schema(summary="Detalle certificado", tags=["Certificados"]),
+    update=extend_schema(summary="Actualizar certificado", tags=["Certificados"]),
+    partial_update=extend_schema(summary="Actualizar certificado (parcial)", tags=["Certificados"]),
+    destroy=extend_schema(summary="Eliminar certificado", tags=["Certificados"]),
+)
 class CertificadoDigitalViewSet(viewsets.ModelViewSet):
-    """Upload y gestión de certificados .p12 cifrados."""
-    permission_classes = [permissions.IsAuthenticated]
+    """Upload y gestión de certificados .p12 cifrados.
+
+    Solo tenant_admin y super_admin pueden gestionar certificados.
+    """
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdminOrTenantAdmin]
 
     def get_queryset(self):
-        qs = CertificadoDigital.objects.select_related("tenant")
-        tenant_id = self.request.query_params.get("tenant")
-        if tenant_id:
-            qs = qs.filter(tenant_id=tenant_id)
-        return qs
+        return _get_tenant_queryset(self.request, CertificadoDigital)
 
     def get_serializer_class(self):
         if self.action in ("list", "retrieve"):
@@ -93,22 +212,55 @@ class CertificadoDigitalViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         cert = serializer.save()
+        log_action(request, "create", "CertificadoDigital", cert.pk,
+                   changes={"emisor_cn": {"new": cert.emisor_cn}, "numero_serie": {"new": cert.numero_serie}})
         return Response(
             CertificadoDigitalReadSerializer(cert).data,
             status=status.HTTP_201_CREATED,
         )
 
+    def perform_destroy(self, instance):
+        log_action(self.request, "delete", "CertificadoDigital", instance.pk,
+                   changes={"emisor_cn": {"old": instance.emisor_cn}})
+        instance.delete()
+
 
 # ── SecuenciaNCF ────────────────────────────────────────────────────
 
+@extend_schema_view(
+    list=extend_schema(summary="Listar secuencias NCF", tags=["Secuencias NCF"]),
+    create=extend_schema(summary="Crear secuencia NCF", tags=["Secuencias NCF"]),
+    retrieve=extend_schema(summary="Detalle secuencia NCF", tags=["Secuencias NCF"]),
+    update=extend_schema(summary="Actualizar secuencia NCF", tags=["Secuencias NCF"]),
+    partial_update=extend_schema(summary="Actualizar secuencia NCF (parcial)", tags=["Secuencias NCF"]),
+    destroy=extend_schema(summary="Eliminar secuencia NCF", tags=["Secuencias NCF"]),
+)
 class SecuenciaNCFViewSet(viewsets.ModelViewSet):
-    """CRUD de secuencias NCF + acción reservar_siguiente_numero."""
-    queryset = SecuenciaNCF.objects.select_related("tenant")
+    """CRUD de secuencias NCF + acción reservar_siguiente_numero.
+
+    Solo tenant_admin y super_admin pueden gestionar secuencias.
+    emisor puede reservar números.
+    """
     serializer_class = SecuenciaNCFSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdminOrTenantAdmin]
     filterset_fields = ["tenant", "tipo_documento", "activa"]
 
-    @action(detail=True, methods=["post"], url_path="reservar")
+    def get_queryset(self):
+        return _get_tenant_queryset(self.request, SecuenciaNCF)
+
+    def perform_create(self, serializer):
+        secuencia = serializer.save()
+        log_action(self.request, "create", "SecuenciaNCF", secuencia.pk,
+                   changes={"tipo_documento": {"new": secuencia.tipo_documento},
+                            "rango": {"new": f"{secuencia.rango_inicio}-{secuencia.rango_fin}"}})
+
+    @extend_schema(
+        summary="Reservar siguiente NCF",
+        description="Reserva el siguiente número de la secuencia con lock de fila (select_for_update).",
+        tags=["Secuencias NCF"],
+        responses={200: ReservarNumeroSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="reservar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def reservar(self, request, pk=None):
         """POST /api/secuencias/{id}/reservar/ — reserva el siguiente NCF."""
         secuencia = self.get_object()
@@ -120,6 +272,8 @@ class SecuenciaNCFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_409_CONFLICT,
             )
         secuencia.refresh_from_db()
+        log_action(request, "reservar_ncf", "SecuenciaNCF", secuencia.pk,
+                   changes={"numero_reservado": {"new": numero}})
         return Response({
             "numero_reservado": numero,
             "proximo_numero": secuencia.proximo_numero,
@@ -129,24 +283,32 @@ class SecuenciaNCFViewSet(viewsets.ModelViewSet):
 
 # ── DocumentoECF ────────────────────────────────────────────────────
 
+@extend_schema_view(
+    list=extend_schema(summary="Listar documentos e-CF", tags=["Documentos e-CF"]),
+    create=extend_schema(summary="Crear documento e-CF", tags=["Documentos e-CF"]),
+    retrieve=extend_schema(summary="Detalle documento e-CF", tags=["Documentos e-CF"]),
+    update=extend_schema(summary="Actualizar documento e-CF", tags=["Documentos e-CF"]),
+    partial_update=extend_schema(summary="Actualizar documento e-CF (parcial)", tags=["Documentos e-CF"]),
+    destroy=extend_schema(summary="Eliminar documento e-CF", tags=["Documentos e-CF"]),
+)
 class DocumentoECFViewSet(viewsets.ModelViewSet):
     """CRUD de documentos e-CF + acciones de ciclo de vida.
 
     Acciones:
-    - firmar: BORRADOR → FIRMADO
-    - enviar: FIRMADO → ENVIADO
-    - aceptar: ENVIADO → ACEPTADO
-    - rechazar: ENVIADO → RECHAZADO
-    - contingencia: BORRADOR → EN_CONTINGENCIA
+    - firmar: BORRADOR → FIRMADO (emisor)
+    - enviar: FIRMADO → ENVIADO (emisor)
+    - aceptar: ENVIADO → ACEPTADO (emisor)
+    - rechazar: ENVIADO → RECHAZADO (emisor)
+    - contingencia: BORRADOR → EN_CONTINGENCIA (emisor)
+    - observar: ENVIADO → OBSERVADO (emisor)
+    - anular: ACEPTADO → ANULADO (emisor)
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsLector]
     filterset_fields = ["tenant", "tipo_documento", "estado"]
 
     def get_queryset(self):
-        qs = DocumentoECF.objects.select_related("tenant", "certificado")
-        tenant_id = self.request.query_params.get("tenant")
-        if tenant_id:
-            qs = qs.filter(tenant_id=tenant_id)
+        qs = _get_tenant_queryset(self.request, DocumentoECF)
+        qs = qs.select_related("tenant", "certificado")
         encf = self.request.query_params.get("encf")
         if encf:
             qs = qs.filter(encf=encf)
@@ -157,7 +319,18 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             return DocumentoECFDetailSerializer
         return DocumentoECFSerializer
 
-    @action(detail=True, methods=["post"], url_path="firmar")
+    def perform_create(self, serializer):
+        doc = serializer.save()
+        log_action(self.request, "create", "DocumentoECF", doc.pk,
+                   changes={"encf": {"new": doc.encf}, "tipo_documento": {"new": doc.tipo_documento}})
+
+    @extend_schema(
+        summary="Firmar documento",
+        description="Firma el documento con un certificado .p12. BORRADOR → FIRMADO.",
+        tags=["Documentos e-CF"],
+        request=FirmarDocumentoSerializer,
+    )
+    @action(detail=True, methods=["post"], url_path="firmar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def firmar(self, request, pk=None):
         """POST /api/documentos/{id}/firmar/ — firma el documento con un certificado."""
         doc = self.get_object()
@@ -185,9 +358,17 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        log_action(request, "sign", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "firmado"}, "certificado_id": {"new": cert.pk}})
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=True, methods=["post"], url_path="enviar")
+    @extend_schema(
+        summary="Enviar a DGII",
+        description="Envía el documento firmado a la DGII y obtiene track_id. FIRMADO → ENVIADO.",
+        tags=["Documentos e-CF"],
+        request=EnviarDocumentoSerializer,
+    )
+    @action(detail=True, methods=["post"], url_path="enviar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def enviar(self, request, pk=None):
         """POST /api/documentos/{id}/enviar/ — envía a DGII y marca track_id."""
         doc = self.get_object()
@@ -200,13 +381,19 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        cached = check_idempotency(doc.pk, doc.tenant_id)
+        if cached:
+            return Response(DocumentoECFSerializer(doc).data)
+
         try:
             from ecf_dgii_client.client import submit_ecf
-            result = submit_ecf(bytes(doc.xml_signed), ser.validated_data["token"])
+            with dgii_rate_limit():
+                result = submit_ecf(bytes(doc.xml_signed), ser.validated_data["token"])
             track_id = result.get("trackId", result.get("TrackId", ""))
             doc.marcar_enviado(track_id)
             doc.dgii_response = result
             doc.save(update_fields=["dgii_response"])
+            mark_submitted(doc.pk, doc.tenant_id, track_id)
             dispatch_webhooks(doc, "enviado")
         except Exception as e:
             return Response(
@@ -214,9 +401,16 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        log_action(request, "send", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "enviado"}, "track_id": {"new": track_id}})
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=True, methods=["post"], url_path="aceptar")
+    @extend_schema(
+        summary="Marcar como aceptado",
+        description="Marca el documento como aceptado por la DGII. ENVIADO → ACEPTADO.",
+        tags=["Documentos e-CF"],
+    )
+    @action(detail=True, methods=["post"], url_path="aceptar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def aceptar(self, request, pk=None):
         """POST /api/documentos/{id}/aceptar/ — marca como aceptado."""
         doc = self.get_object()
@@ -225,9 +419,16 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         dispatch_webhooks(doc, "aceptado")
+        log_action(request, "accept", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "aceptado"}})
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=True, methods=["post"], url_path="rechazar")
+    @extend_schema(
+        summary="Marcar como rechazado",
+        description="Marca el documento como rechazado por la DGII. ENVIADO → RECHAZADO.",
+        tags=["Documentos e-CF"],
+    )
+    @action(detail=True, methods=["post"], url_path="rechazar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def rechazar(self, request, pk=None):
         """POST /api/documentos/{id}/rechazar/ — marca como rechazado."""
         doc = self.get_object()
@@ -236,9 +437,16 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         dispatch_webhooks(doc, "rechazado")
+        log_action(request, "reject", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "rechazado"}})
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=True, methods=["post"], url_path="contingencia")
+    @extend_schema(
+        summary="Poner en contingencia",
+        description="Pone el documento en estado de contingencia. BORRADOR → EN_CONTINGENCIA.",
+        tags=["Documentos e-CF"],
+    )
+    @action(detail=True, methods=["post"], url_path="contingencia", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def contingencia(self, request, pk=None):
         """POST /api/documentos/{id}/contingencia/ — pone en contingencia."""
         doc = self.get_object()
@@ -246,9 +454,72 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             doc.marcar_contingencia()
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(request, "contingency", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "en_contingencia"}})
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=True, methods=["post"], url_path="consultar-estado")
+    @extend_schema(
+        summary="Anular e-CF aceptado",
+        description="Anula un e-CF previamente aceptado por la DGII. Requiere motivo. Irreversible.",
+        tags=["Documentos e-CF"],
+        request=AnularDocumentoSerializer,
+    )
+    @action(detail=True, methods=["post"], url_path="anular", permission_classes=[permissions.IsAuthenticated, IsEmisor])
+    def anular(self, request, pk=None):
+        """POST /api/documentos/{id}/anular/ — anula un e-CF aceptado."""
+        doc = self.get_object()
+        ser = AnularDocumentoSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+
+        if doc.estado != EstadoDocumento.ACEPTADO:
+            return Response(
+                {"error": f"No se puede anular: estado actual es '{doc.get_estado_display()}'. Solo documentos aceptados pueden anularse."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            from ecf_dgii_client.client import anular_ecf
+            result = anular_ecf(
+                doc.encf, doc.tenant.rnc,
+                ser.validated_data["motivo"],
+                ser.validated_data["token"],
+            )
+            doc.marcar_anulado(motivo=ser.validated_data["motivo"], dgii_response=result)
+            dispatch_webhooks(doc, "anulado")
+        except Exception as e:
+            return Response(
+                {"error": f"Error al anular e-CF: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        log_action(request, "anular", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "anulado"}, "motivo": {"new": ser.validated_data["motivo"]}})
+        return Response(DocumentoECFSerializer(doc).data)
+
+    @extend_schema(
+        summary="Marcar como observado",
+        description="Marca el documento como observado por la DGII. ENVIADO → OBSERVADO.",
+        tags=["Documentos e-CF"],
+    )
+    @action(detail=True, methods=["post"], url_path="observar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
+    def observar(self, request, pk=None):
+        """POST /api/documentos/{id}/observar/ — marca como observado."""
+        doc = self.get_object()
+        try:
+            doc.marcar_observado(dgii_response=request.data.get("dgii_response"))
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        dispatch_webhooks(doc, "observado")
+        log_action(request, "observe", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "observado"}})
+        return Response(DocumentoECFSerializer(doc).data)
+
+    @extend_schema(
+        summary="Consultar estado en DGII",
+        description="Consulta el estado actual del documento en la DGII usando su track_id.",
+        tags=["Documentos e-CF"],
+    )
+    @action(detail=True, methods=["post"], url_path="consultar-estado", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def consultar_estado(self, request, pk=None):
         """POST /api/documentos/{id}/consultar-estado/ — consulta estado en DGII."""
         doc = self.get_object()
@@ -266,9 +537,18 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             if "aceptado" in dgii_estado:
                 doc.marcar_aceptado(dgii_response=result)
                 dispatch_webhooks(doc, "aceptado")
+                log_action(request, "accept", "DocumentoECF", doc.pk,
+                           changes={"estado": {"new": "aceptado"}})
             elif "rechazado" in dgii_estado:
                 doc.marcar_rechazado(dgii_response=result)
                 dispatch_webhooks(doc, "rechazado")
+                log_action(request, "reject", "DocumentoECF", doc.pk,
+                           changes={"estado": {"new": "rechazado"}})
+            elif "observado" in dgii_estado:
+                doc.marcar_observado(dgii_response=result)
+                dispatch_webhooks(doc, "observado")
+                log_action(request, "observe", "DocumentoECF", doc.pk,
+                           changes={"estado": {"new": "observado"}})
             else:
                 doc.dgii_response = result
                 doc.save(update_fields=["dgii_response"])
@@ -280,7 +560,12 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             )
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=True, methods=["post"], url_path="rfce")
+    @extend_schema(
+        summary="Enviar tipo 32 como RFCE",
+        description="Envía un documento tipo 32 como Resumen de Facturas de Consumo Electrónico. Facturas < $250k.",
+        tags=["Documentos e-CF"],
+    )
+    @action(detail=True, methods=["post"], url_path="rfce", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def rfce(self, request, pk=None):
         """POST /api/documentos/{id}/rfce/ — envía tipo 32 como RFCE (facturas < $250k)."""
         doc = self.get_object()
@@ -300,13 +585,19 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        cached = check_idempotency(doc.pk, doc.tenant_id)
+        if cached:
+            return Response(DocumentoECFSerializer(doc).data)
+
         try:
             from ecf_dgii_client.client import submit_rfce
-            result = submit_rfce(bytes(doc.xml_signed), ser.validated_data["token"])
+            with dgii_rate_limit():
+                result = submit_rfce(bytes(doc.xml_signed), ser.validated_data["token"])
             track_id = result.get("trackId", result.get("TrackId", ""))
             doc.marcar_enviado(track_id)
             doc.dgii_response = result
             doc.save(update_fields=["dgii_response"])
+            mark_submitted(doc.pk, doc.tenant_id, track_id)
             dispatch_webhooks(doc, "enviado")
         except Exception as e:
             return Response(
@@ -314,9 +605,17 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        log_action(request, "send_rfce", "DocumentoECF", doc.pk,
+                   changes={"estado": {"new": "enviado"}, "track_id": {"new": track_id}})
         return Response(DocumentoECFSerializer(doc).data)
 
-    @action(detail=False, methods=["post"], url_path="batch-enviar")
+    @extend_schema(
+        summary="Envío batch a DGII",
+        description="Envía múltiples documentos firmados a DGII en una sola petición.",
+        tags=["Documentos e-CF"],
+        request=BatchEnviarSerializer,
+    )
+    @action(detail=False, methods=["post"], url_path="batch-enviar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def batch_enviar(self, request):
         """POST /api/documentos/batch-enviar/ — envía múltiples documentos firmados a DGII."""
         ser = BatchEnviarSerializer(data=request.data)
@@ -325,17 +624,24 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         doc_ids = ser.validated_data["documento_ids"]
         token = ser.validated_data["token"]
 
-        docs = DocumentoECF.objects.filter(pk__in=doc_ids, estado=EstadoDocumento.FIRMADO)
+        # Filtrar por tenant del usuario
+        docs = self.get_queryset().filter(pk__in=doc_ids, estado=EstadoDocumento.FIRMADO)
         results = []
 
         for doc in docs:
+            cached = check_idempotency(doc.pk, doc.tenant_id)
+            if cached:
+                results.append({"id": doc.pk, "encf": doc.encf, "status": "enviado", "track_id": cached["track_id"]})
+                continue
             try:
                 from ecf_dgii_client.client import submit_ecf
-                result = submit_ecf(bytes(doc.xml_signed), token)
+                with dgii_rate_limit():
+                    result = submit_ecf(bytes(doc.xml_signed), token)
                 track_id = result.get("trackId", result.get("TrackId", ""))
                 doc.marcar_enviado(track_id)
                 doc.dgii_response = result
                 doc.save(update_fields=["dgii_response"])
+                mark_submitted(doc.pk, doc.tenant_id, track_id)
                 dispatch_webhooks(doc, "enviado")
                 results.append({"id": doc.pk, "encf": doc.encf, "status": "enviado", "track_id": track_id})
             except Exception as e:
@@ -350,13 +656,29 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
 
 # ── Build XML ───────────────────────────────────────────────────────
 
+@extend_schema(
+    summary="Construir XML sin firmar",
+    description=(
+        "Construye un e-CF XML sin firmar desde datos JSON estructurados.\n\n"
+        "Tipos disponibles: 31 (Factura Crédito Fiscal), 32 (Factura Consumo), "
+        "33 (Nota Débito), 34 (Nota Crédito).\n\n"
+        "Retorna el XML como string en campo 'xml' junto con la fecha_hora_firma."
+    ),
+    tags=["Build XML"],
+    request=None,
+    responses={200: {"type": "object", "properties": {
+        "tipo_ecf": {"type": "integer"},
+        "xml": {"type": "string", "description": "XML completo sin firmar"},
+        "fecha_hora_firma": {"type": "string", "description": "DD-MM-YYYY HH:MM:SS"},
+    }}},
+)
 class BuildXMLView(APIView):
     """POST /api/build/{tipo}/ — construye XML sin firmar desde datos JSON.
 
     Tipos: 31, 32, 33, 34.
     Retorna el XML como string en campo 'xml'.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsEmisor]
 
     def post(self, request, tipo):
         tipo = int(tipo)
@@ -474,15 +796,42 @@ class BuildXMLView(APIView):
 # ── Receptor de e-CFs ──────────────────────────────────────────────
 
 
+@extend_schema(
+    summary="Recibir e-CF de otro contribuyente",
+    description=(
+        "Recibe un e-CF firmado de otro contribuyente y lo almacena como "
+        "documento recibido. Acepta XML directo o en base64.\n\n"
+        "Parsea el XML para extraer: encf, RNC emisor, razón social, "
+        "monto total, total ITBIS, tipo de documento y fecha de emisión."
+    ),
+    tags=["Receptor"],
+    request=RecibirECFSerializer,
+    responses={201: {"type": "object", "properties": {
+        "id": {"type": "integer"},
+        "encf": {"type": "string"},
+        "rnc_emisor": {"type": "string"},
+        "estado": {"type": "string"},
+    }}},
+)
 class RecibirECFView(APIView):
     """POST /api/recibir/ — recibe un e-CF de otro contribuyente."""
-
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsEmisor]
 
     def post(self, request):
         ser = RecibirECFSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        tenant = get_object_or_404(Tenant, pk=ser.validated_data["tenant"])
+
+        # Validar que el tenant del request coincide con el del body
+        tenant_id = ser.validated_data["tenant"]
+        if hasattr(request, "user_profile") and request.user_profile is not None:
+            if not request.user_profile.is_super_admin:
+                if tenant_id != request.user_profile.tenant_id:
+                    return Response(
+                        {"error": "No tiene permiso para recibir e-CFs para otro tenant."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+        tenant = get_object_or_404(Tenant, pk=tenant_id)
 
         import base64
         xml_data = ser.validated_data["xml_signed"]
@@ -540,6 +889,8 @@ class RecibirECFView(APIView):
             monto_total=monto_total, total_itbis=total_itbis,
             xml_signed=xml_bytes, fecha_emision=fecha_emision, estado="recibido",
         )
+        log_action(request, "receive", "DocumentoECFRecibido", recibido.pk,
+                   changes={"encf": {"new": encf}, "rnc_emisor": {"new": rnc_emisor}})
         return Response({"id": recibido.pk, "encf": encf, "rnc_emisor": rnc_emisor, "estado": "recibido"},
                         status=status.HTTP_201_CREATED)
 
@@ -581,32 +932,58 @@ CATALOGOS = {
 }
 
 
-class CatalogoView(APIView):
-    """GET /api/catalogos/ o GET /api/catalogos/{nombre}/"""
+@extend_schema(
+    summary="Listar catálogos DGII",
+    description="Lista los nombres de catálogos disponibles.",
+    tags=["Catálogos"],
+    responses={200: {"type": "object", "properties": {"catalogos": {"type": "array", "items": {"type": "string"}}}}},
+)
+class CatalogoListView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsLector]
 
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get(self, request, nombre=None):
-        if nombre:
-            if nombre not in CATALOGOS:
-                return Response(
-                    {"error": f"Catalogo '{nombre}' no encontrado. Disponibles: {list(CATALOGOS.keys())}"},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-            return Response({"nombre": nombre, "items": CATALOGOS[nombre]})
+    def get(self, request):
         return Response({"catalogos": list(CATALOGOS.keys())})
+
+
+@extend_schema(
+    summary="Detalle de catálogo DGII",
+    description="Retorna los ítems del catálogo específico por nombre.",
+    tags=["Catálogos"],
+    responses={200: {"type": "object", "properties": {"nombre": {"type": "string"}, "items": {"type": "array"}}}},
+)
+class CatalogoRetrieveView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsLector]
+
+    def get(self, request, nombre):
+        if nombre not in CATALOGOS:
+            return Response(
+                {"error": f"Catalogo '{nombre}' no encontrado. Disponibles: {list(CATALOGOS.keys())}"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response({"nombre": nombre, "items": CATALOGOS[nombre]})
 
 
 # ── Export / Backup ─────────────────────────────────────────────────
 
 
+@extend_schema(
+    summary="Descargar XML de documento",
+    description="Descarga el XML firmado (o sin firmar) de un documento e-CF como archivo adjunto.",
+    tags=["Export"],
+    responses={200: OpenApiTypes.BINARY},
+)
 class ExportDocumentoView(APIView):
     """GET /api/export/{id}/ — descarga el XML de un documento."""
-
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsLector]
 
     def get(self, request, pk):
         doc = get_object_or_404(DocumentoECF, pk=pk)
+        # Verificar pertenencia al tenant
+        if hasattr(request, "user_profile") and request.user_profile is not None:
+            if not request.user_profile.is_super_admin:
+                if doc.tenant_id != request.user_profile.tenant_id:
+                    return Response({"error": "No tiene acceso a este documento."},
+                                    status=status.HTTP_403_FORBIDDEN)
         xml_data = doc.xml_signed or doc.xml_unsigned
         if not xml_data:
             return Response({"error": "El documento no tiene XML."}, status=status.HTTP_404_NOT_FOUND)
@@ -616,12 +993,32 @@ class ExportDocumentoView(APIView):
         return resp
 
 
+@extend_schema(
+    summary="Historial de documentos",
+    description=(
+        "Retorna el historial completo de documentos e-CF de un tenant como JSON.\n\n"
+        "Incluye: encf, tipo_documento, estado, track_id, fecha_emision, "
+        "creado_en, firmado_en, enviado_en, aceptado_en, rechazado_en."
+    ),
+    tags=["Export"],
+    responses={200: {"type": "object", "properties": {
+        "tenant": {"type": "object"},
+        "total_documentos": {"type": "integer"},
+        "documentos": {"type": "array"},
+    }}},
+)
 class ExportHistorialView(APIView):
     """GET /api/export/historial/{tenant_id}/ — historial de docs como JSON."""
-
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsLector]
 
     def get(self, request, tenant_id):
+        # Verificar acceso al tenant
+        if hasattr(request, "user_profile") and request.user_profile is not None:
+            if not request.user_profile.is_super_admin:
+                if tenant_id != request.user_profile.tenant_id:
+                    return Response({"error": "No tiene acceso a este tenant."},
+                                    status=status.HTTP_403_FORBIDDEN)
+
         tenant = get_object_or_404(Tenant, pk=tenant_id)
         docs = DocumentoECF.objects.filter(tenant=tenant).order_by("-creado_en")
         historial = []
@@ -646,14 +1043,31 @@ class ExportHistorialView(APIView):
 # ── Webhooks ────────────────────────────────────────────────────────
 
 
+@extend_schema_view(
+    list=extend_schema(summary="Listar webhooks", tags=["Webhooks"]),
+    create=extend_schema(summary="Crear webhook", tags=["Webhooks"]),
+    retrieve=extend_schema(summary="Detalle webhook", tags=["Webhooks"]),
+    update=extend_schema(summary="Actualizar webhook", tags=["Webhooks"]),
+    partial_update=extend_schema(summary="Actualizar webhook (parcial)", tags=["Webhooks"]),
+    destroy=extend_schema(summary="Eliminar webhook", tags=["Webhooks"]),
+)
 class WebhookViewSet(viewsets.ModelViewSet):
-    """CRUD de suscripciones a webhooks para notificaciones de estado."""
+    """CRUD de suscripciones a webhooks para notificaciones de estado.
+
+    Solo tenant_admin y super_admin pueden gestionar webhooks.
+    """
     serializer_class = WebhookSubscriptionSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdminOrTenantAdmin]
 
     def get_queryset(self):
-        qs = WebhookSubscription.objects.select_related("tenant")
-        tenant_id = self.request.query_params.get("tenant")
-        if tenant_id:
-            qs = qs.filter(tenant_id=tenant_id)
-        return qs
+        return _get_tenant_queryset(self.request, WebhookSubscription)
+
+    def perform_create(self, serializer):
+        webhook = serializer.save()
+        log_action(self.request, "create", "WebhookSubscription", webhook.pk,
+                   changes={"url": {"new": webhook.url}})
+
+    def perform_destroy(self, instance):
+        log_action(self.request, "delete", "WebhookSubscription", instance.pk,
+                   changes={"url": {"old": instance.url}})
+        instance.delete()

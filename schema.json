@@ -1,0 +1,3610 @@
+{
+    "openapi": "3.0.3",
+    "info": {
+        "title": "AURON e-CF Engine API",
+        "version": "0.1.0",
+        "description": "API REST para facturación electrónica (e-CF) República Dominicana.\n\nMotor de facturación multi-tenant con firma digital XMLDSIG,\nintegración DGII, y soporte para tipos 31, 32, 33 y 34."
+    },
+    "paths": {
+        "/api/auth/login/": {
+            "post": {
+                "operationId": "auth_login_create",
+                "description": "Envía usuario y contraseña para obtener access y refresh tokens.",
+                "summary": "Login — obtener token JWT",
+                "tags": [
+                    "Auth"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TokenObtainPairRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TokenObtainPairRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TokenObtainPairRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TokenObtainPair"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/auth/me/": {
+            "get": {
+                "operationId": "auth_me_retrieve",
+                "description": "Retorna los datos del usuario actualmente autenticado vía JWT.",
+                "summary": "Usuario autenticado",
+                "tags": [
+                    "Auth"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/User"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/auth/refresh/": {
+            "post": {
+                "operationId": "auth_refresh_create",
+                "description": "Envía refresh token para obtener un nuevo access token.",
+                "summary": "Refrescar token JWT",
+                "tags": [
+                    "Auth"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TokenRefreshRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TokenRefreshRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TokenRefreshRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TokenRefresh"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/build/{tipo}/": {
+            "post": {
+                "operationId": "build_create",
+                "description": "Construye un e-CF XML sin firmar desde datos JSON estructurados.\n\nTipos disponibles: 31 (Factura Crédito Fiscal), 32 (Factura Consumo), 33 (Nota Débito), 34 (Nota Crédito).\n\nRetorna el XML como string en campo 'xml' junto con la fecha_hora_firma.",
+                "summary": "Construir XML sin firmar",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "tipo",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Build XML"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "tipo_ecf": {
+                                            "type": "integer"
+                                        },
+                                        "xml": {
+                                            "type": "string",
+                                            "description": "XML completo sin firmar"
+                                        },
+                                        "fecha_hora_firma": {
+                                            "type": "string",
+                                            "description": "DD-MM-YYYY HH:MM:SS"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/catalogos/": {
+            "get": {
+                "operationId": "catalogos_retrieve",
+                "description": "Lista los nombres de catálogos disponibles.",
+                "summary": "Listar catálogos DGII",
+                "tags": [
+                    "Catálogos"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "catalogos": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/catalogos/{nombre}/": {
+            "get": {
+                "operationId": "catalogos_retrieve_2",
+                "description": "Retorna los ítems del catálogo específico por nombre.",
+                "summary": "Detalle de catálogo DGII",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "nombre",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Catálogos"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "nombre": {
+                                            "type": "string"
+                                        },
+                                        "items": {
+                                            "type": "array"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/certificados/": {
+            "get": {
+                "operationId": "certificados_list",
+                "description": "Upload y gestión de certificados .p12 cifrados.",
+                "summary": "Listar certificados",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "required": false,
+                        "in": "query",
+                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "tags": [
+                    "Certificados"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaginatedCertificadoDigitalReadList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "post": {
+                "operationId": "certificados_create",
+                "description": "Acepta certificado .p12 en base64 + password. Se cifra inmediatamente con Fernet.",
+                "summary": "Subir certificado .p12",
+                "tags": [
+                    "Certificados"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CertificadoDigitalRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CertificadoDigitalRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CertificadoDigitalRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CertificadoDigital"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/certificados/{id}/": {
+            "get": {
+                "operationId": "certificados_retrieve",
+                "description": "Upload y gestión de certificados .p12 cifrados.",
+                "summary": "Detalle certificado",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Certificado Digital.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Certificados"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CertificadoDigitalRead"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "put": {
+                "operationId": "certificados_update",
+                "description": "Upload y gestión de certificados .p12 cifrados.",
+                "summary": "Actualizar certificado",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Certificado Digital.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Certificados"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CertificadoDigitalRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CertificadoDigitalRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CertificadoDigitalRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CertificadoDigital"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "patch": {
+                "operationId": "certificados_partial_update",
+                "description": "Upload y gestión de certificados .p12 cifrados.",
+                "summary": "Actualizar certificado (parcial)",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Certificado Digital.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Certificados"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedCertificadoDigitalRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedCertificadoDigitalRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedCertificadoDigitalRequest"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CertificadoDigital"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "delete": {
+                "operationId": "certificados_destroy",
+                "description": "Upload y gestión de certificados .p12 cifrados.",
+                "summary": "Eliminar certificado",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Certificado Digital.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Certificados"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No response body"
+                    }
+                }
+            }
+        },
+        "/api/documentos/": {
+            "get": {
+                "operationId": "documentos_list",
+                "description": "CRUD de documentos e-CF + acciones de ciclo de vida.\n\nAcciones:\n- firmar: BORRADOR → FIRMADO\n- enviar: FIRMADO → ENVIADO\n- aceptar: ENVIADO → ACEPTADO\n- rechazar: ENVIADO → RECHAZADO\n- contingencia: BORRADOR → EN_CONTINGENCIA",
+                "summary": "Listar documentos e-CF",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "required": false,
+                        "in": "query",
+                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaginatedDocumentoECFList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "post": {
+                "operationId": "documentos_create",
+                "description": "CRUD de documentos e-CF + acciones de ciclo de vida.\n\nAcciones:\n- firmar: BORRADOR → FIRMADO\n- enviar: FIRMADO → ENVIADO\n- aceptar: ENVIADO → ACEPTADO\n- rechazar: ENVIADO → RECHAZADO\n- contingencia: BORRADOR → EN_CONTINGENCIA",
+                "summary": "Crear documento e-CF",
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/": {
+            "get": {
+                "operationId": "documentos_retrieve",
+                "description": "CRUD de documentos e-CF + acciones de ciclo de vida.\n\nAcciones:\n- firmar: BORRADOR → FIRMADO\n- enviar: FIRMADO → ENVIADO\n- aceptar: ENVIADO → ACEPTADO\n- rechazar: ENVIADO → RECHAZADO\n- contingencia: BORRADOR → EN_CONTINGENCIA",
+                "summary": "Detalle documento e-CF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECFDetail"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "put": {
+                "operationId": "documentos_update",
+                "description": "CRUD de documentos e-CF + acciones de ciclo de vida.\n\nAcciones:\n- firmar: BORRADOR → FIRMADO\n- enviar: FIRMADO → ENVIADO\n- aceptar: ENVIADO → ACEPTADO\n- rechazar: ENVIADO → RECHAZADO\n- contingencia: BORRADOR → EN_CONTINGENCIA",
+                "summary": "Actualizar documento e-CF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "patch": {
+                "operationId": "documentos_partial_update",
+                "description": "CRUD de documentos e-CF + acciones de ciclo de vida.\n\nAcciones:\n- firmar: BORRADOR → FIRMADO\n- enviar: FIRMADO → ENVIADO\n- aceptar: ENVIADO → ACEPTADO\n- rechazar: ENVIADO → RECHAZADO\n- contingencia: BORRADOR → EN_CONTINGENCIA",
+                "summary": "Actualizar documento e-CF (parcial)",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedDocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedDocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedDocumentoECFRequest"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "delete": {
+                "operationId": "documentos_destroy",
+                "description": "CRUD de documentos e-CF + acciones de ciclo de vida.\n\nAcciones:\n- firmar: BORRADOR → FIRMADO\n- enviar: FIRMADO → ENVIADO\n- aceptar: ENVIADO → ACEPTADO\n- rechazar: ENVIADO → RECHAZADO\n- contingencia: BORRADOR → EN_CONTINGENCIA",
+                "summary": "Eliminar documento e-CF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No response body"
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/aceptar/": {
+            "post": {
+                "operationId": "documentos_aceptar_create",
+                "description": "Marca el documento como aceptado por la DGII. ENVIADO → ACEPTADO.",
+                "summary": "Marcar como aceptado",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/consultar-estado/": {
+            "post": {
+                "operationId": "documentos_consultar_estado_create",
+                "description": "Consulta el estado actual del documento en la DGII usando su track_id.",
+                "summary": "Consultar estado en DGII",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/contingencia/": {
+            "post": {
+                "operationId": "documentos_contingencia_create",
+                "description": "Pone el documento en estado de contingencia. BORRADOR → EN_CONTINGENCIA.",
+                "summary": "Poner en contingencia",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/enviar/": {
+            "post": {
+                "operationId": "documentos_enviar_create",
+                "description": "Envía el documento firmado a la DGII y obtiene track_id. FIRMADO → ENVIADO.",
+                "summary": "Enviar a DGII",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/EnviarDocumentoRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/EnviarDocumentoRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/EnviarDocumentoRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/firmar/": {
+            "post": {
+                "operationId": "documentos_firmar_create",
+                "description": "Firma el documento con un certificado .p12. BORRADOR → FIRMADO.",
+                "summary": "Firmar documento",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/FirmarDocumentoRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/FirmarDocumentoRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/FirmarDocumentoRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/rechazar/": {
+            "post": {
+                "operationId": "documentos_rechazar_create",
+                "description": "Marca el documento como rechazado por la DGII. ENVIADO → RECHAZADO.",
+                "summary": "Marcar como rechazado",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/{id}/rfce/": {
+            "post": {
+                "operationId": "documentos_rfce_create",
+                "description": "Envía un documento tipo 32 como Resumen de Facturas de Consumo Electrónico. Facturas < $250k.",
+                "summary": "Enviar tipo 32 como RFCE",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Documento e-CF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DocumentoECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/documentos/batch-enviar/": {
+            "post": {
+                "operationId": "documentos_batch_enviar_create",
+                "description": "Envía múltiples documentos firmados a DGII en una sola petición.",
+                "summary": "Envío batch a DGII",
+                "tags": [
+                    "Documentos e-CF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/BatchEnviarRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/BatchEnviarRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/BatchEnviarRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DocumentoECF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/export/{id}/": {
+            "get": {
+                "operationId": "export_retrieve",
+                "description": "Descarga el XML firmado (o sin firmar) de un documento e-CF como archivo adjunto.",
+                "summary": "Descargar XML de documento",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Export"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "string",
+                                    "format": "binary"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/export/historial/{tenant_id}/": {
+            "get": {
+                "operationId": "export_historial_retrieve",
+                "description": "Retorna el historial completo de documentos e-CF de un tenant como JSON.\n\nIncluye: encf, tipo_documento, estado, track_id, fecha_emision, creado_en, firmado_en, enviado_en, aceptado_en, rechazado_en.",
+                "summary": "Historial de documentos",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "tenant_id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Export"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "tenant": {
+                                            "type": "object"
+                                        },
+                                        "total_documentos": {
+                                            "type": "integer"
+                                        },
+                                        "documentos": {
+                                            "type": "array"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/recibir/": {
+            "post": {
+                "operationId": "recibir_create",
+                "description": "Recibe un e-CF firmado de otro contribuyente y lo almacena como documento recibido. Acepta XML directo o en base64.\n\nParsea el XML para extraer: encf, RNC emisor, razón social, monto total, total ITBIS, tipo de documento y fecha de emisión.",
+                "summary": "Recibir e-CF de otro contribuyente",
+                "tags": [
+                    "Receptor"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RecibirECFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RecibirECFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RecibirECFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": {
+                                            "type": "integer"
+                                        },
+                                        "encf": {
+                                            "type": "string"
+                                        },
+                                        "rnc_emisor": {
+                                            "type": "string"
+                                        },
+                                        "estado": {
+                                            "type": "string"
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/secuencias/": {
+            "get": {
+                "operationId": "secuencias_list",
+                "description": "CRUD de secuencias NCF + acción reservar_siguiente_numero.",
+                "summary": "Listar secuencias NCF",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "required": false,
+                        "in": "query",
+                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaginatedSecuenciaNCFList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "post": {
+                "operationId": "secuencias_create",
+                "description": "CRUD de secuencias NCF + acción reservar_siguiente_numero.",
+                "summary": "Crear secuencia NCF",
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SecuenciaNCF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/secuencias/{id}/": {
+            "get": {
+                "operationId": "secuencias_retrieve",
+                "description": "CRUD de secuencias NCF + acción reservar_siguiente_numero.",
+                "summary": "Detalle secuencia NCF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Secuencia NCF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SecuenciaNCF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "put": {
+                "operationId": "secuencias_update",
+                "description": "CRUD de secuencias NCF + acción reservar_siguiente_numero.",
+                "summary": "Actualizar secuencia NCF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Secuencia NCF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SecuenciaNCF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "patch": {
+                "operationId": "secuencias_partial_update",
+                "description": "CRUD de secuencias NCF + acción reservar_siguiente_numero.",
+                "summary": "Actualizar secuencia NCF (parcial)",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Secuencia NCF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedSecuenciaNCFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedSecuenciaNCFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedSecuenciaNCFRequest"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/SecuenciaNCF"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "delete": {
+                "operationId": "secuencias_destroy",
+                "description": "CRUD de secuencias NCF + acción reservar_siguiente_numero.",
+                "summary": "Eliminar secuencia NCF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Secuencia NCF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No response body"
+                    }
+                }
+            }
+        },
+        "/api/secuencias/{id}/reservar/": {
+            "post": {
+                "operationId": "secuencias_reservar_create",
+                "description": "Reserva el siguiente número de la secuencia con lock de fila (select_for_update).",
+                "summary": "Reservar siguiente NCF",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Secuencia NCF.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Secuencias NCF"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/SecuenciaNCFRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ReservarNumero"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/tenants/": {
+            "get": {
+                "operationId": "tenants_list",
+                "description": "CRUD de tenants (empresas contribuyentes).",
+                "summary": "Listar tenants",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "required": false,
+                        "in": "query",
+                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "tags": [
+                    "Tenants"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaginatedTenantList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "post": {
+                "operationId": "tenants_create",
+                "description": "CRUD de tenants (empresas contribuyentes).",
+                "summary": "Crear tenant",
+                "tags": [
+                    "Tenants"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TenantRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TenantRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TenantRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Tenant"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/tenants/{id}/": {
+            "get": {
+                "operationId": "tenants_retrieve",
+                "description": "CRUD de tenants (empresas contribuyentes).",
+                "summary": "Detalle tenant",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Tenant.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Tenants"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Tenant"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "put": {
+                "operationId": "tenants_update",
+                "description": "CRUD de tenants (empresas contribuyentes).",
+                "summary": "Actualizar tenant",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Tenant.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Tenants"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TenantRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TenantRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TenantRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Tenant"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "patch": {
+                "operationId": "tenants_partial_update",
+                "description": "CRUD de tenants (empresas contribuyentes).",
+                "summary": "Actualizar tenant (parcial)",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Tenant.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Tenants"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedTenantRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedTenantRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedTenantRequest"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Tenant"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "delete": {
+                "operationId": "tenants_destroy",
+                "description": "CRUD de tenants (empresas contribuyentes).",
+                "summary": "Eliminar tenant",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Tenant.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Tenants"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No response body"
+                    }
+                }
+            }
+        },
+        "/api/webhooks/": {
+            "get": {
+                "operationId": "webhooks_list",
+                "description": "CRUD de suscripciones a webhooks para notificaciones de estado.",
+                "summary": "Listar webhooks",
+                "parameters": [
+                    {
+                        "name": "page",
+                        "required": false,
+                        "in": "query",
+                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaginatedWebhookSubscriptionList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "post": {
+                "operationId": "webhooks_create",
+                "description": "CRUD de suscripciones a webhooks para notificaciones de estado.",
+                "summary": "Crear webhook",
+                "tags": [
+                    "Webhooks"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebhookSubscriptionRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebhookSubscriptionRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebhookSubscriptionRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/WebhookSubscription"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/webhooks/{id}/": {
+            "get": {
+                "operationId": "webhooks_retrieve",
+                "description": "CRUD de suscripciones a webhooks para notificaciones de estado.",
+                "summary": "Detalle webhook",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Webhook Subscription.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/WebhookSubscription"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "put": {
+                "operationId": "webhooks_update",
+                "description": "CRUD de suscripciones a webhooks para notificaciones de estado.",
+                "summary": "Actualizar webhook",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Webhook Subscription.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebhookSubscriptionRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebhookSubscriptionRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/WebhookSubscriptionRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/WebhookSubscription"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "patch": {
+                "operationId": "webhooks_partial_update",
+                "description": "CRUD de suscripciones a webhooks para notificaciones de estado.",
+                "summary": "Actualizar webhook (parcial)",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Webhook Subscription.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedWebhookSubscriptionRequest"
+                            }
+                        },
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedWebhookSubscriptionRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedWebhookSubscriptionRequest"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/WebhookSubscription"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "delete": {
+                "operationId": "webhooks_destroy",
+                "description": "CRUD de suscripciones a webhooks para notificaciones de estado.",
+                "summary": "Eliminar webhook",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Un valor de entero único que identifique este Webhook Subscription.",
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No response body"
+                    }
+                }
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "AmbienteDGIIEnum": {
+                "enum": [
+                    1,
+                    2,
+                    3
+                ],
+                "type": "integer",
+                "description": "* `1` - Testecf (pruebas)\n* `2` - Certecf (certificación)\n* `3` - eCF (producción)"
+            },
+            "BatchEnviarRequest": {
+                "type": "object",
+                "description": "Input para enviar múltiples documentos a DGII de una vez.",
+                "properties": {
+                    "documento_ids": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer"
+                        },
+                        "description": "Lista de IDs de documentos a enviar.",
+                        "maxItems": 50,
+                        "minItems": 1
+                    },
+                    "token": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Token de autenticación de la DGII (bearer)."
+                    }
+                },
+                "required": [
+                    "documento_ids",
+                    "token"
+                ]
+            },
+            "CertificadoDigital": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "emisor_cn": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "Common Name del emisor del certificado (extraído al guardar)."
+                    },
+                    "numero_serie": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "Número de serie del certificado."
+                    },
+                    "fecha_activacion": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "estado": {
+                        "$ref": "#/components/schemas/EstadoCertificadoEnum"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "created_at",
+                    "emisor_cn",
+                    "fecha_activacion",
+                    "fecha_vencimiento",
+                    "id",
+                    "numero_serie",
+                    "tenant"
+                ]
+            },
+            "CertificadoDigitalRead": {
+                "type": "object",
+                "description": "Read-only serializer — nunca devuelve el certificado ni la contraseña.",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "tenant": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "emisor_cn": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "Common Name del emisor del certificado (extraído al guardar)."
+                    },
+                    "numero_serie": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "Número de serie del certificado."
+                    },
+                    "fecha_activacion": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "estado": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/EstadoCertificadoEnum"
+                            }
+                        ],
+                        "readOnly": true
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "created_at",
+                    "emisor_cn",
+                    "estado",
+                    "fecha_activacion",
+                    "fecha_vencimiento",
+                    "id",
+                    "numero_serie",
+                    "tenant"
+                ]
+            },
+            "CertificadoDigitalRequest": {
+                "type": "object",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "certificado_p12_b64": {
+                        "type": "string",
+                        "writeOnly": true,
+                        "minLength": 1,
+                        "description": "Contenido del .p12 en base64."
+                    },
+                    "password": {
+                        "type": "string",
+                        "writeOnly": true,
+                        "minLength": 1,
+                        "description": "Contraseña del .p12 (se cifra con Fernet antes de guardar)."
+                    },
+                    "fecha_activacion": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "estado": {
+                        "$ref": "#/components/schemas/EstadoCertificadoEnum"
+                    }
+                },
+                "required": [
+                    "certificado_p12_b64",
+                    "fecha_activacion",
+                    "fecha_vencimiento",
+                    "password",
+                    "tenant"
+                ]
+            },
+            "DocumentoECF": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "encf": {
+                        "type": "string",
+                        "description": "e-NCF asignado (13 caracteres alfanuméricos)",
+                        "maxLength": 13
+                    },
+                    "estado": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/EstadoDocumentoEnum"
+                            }
+                        ],
+                        "readOnly": true
+                    },
+                    "track_id": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "TrackId asignado por la DGII al recibir el e-CF"
+                    },
+                    "dgii_response": {
+                        "readOnly": true,
+                        "nullable": true,
+                        "description": "Respuesta completa de la DGII (JSON)"
+                    },
+                    "fecha_emision": {
+                        "type": "string",
+                        "format": "date"
+                    },
+                    "creado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "firmado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "enviado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "aceptado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "rechazado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "contingencia_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "certificado": {
+                        "type": "integer",
+                        "nullable": true
+                    }
+                },
+                "required": [
+                    "aceptado_en",
+                    "contingencia_en",
+                    "creado_en",
+                    "dgii_response",
+                    "encf",
+                    "enviado_en",
+                    "estado",
+                    "fecha_emision",
+                    "firmado_en",
+                    "id",
+                    "rechazado_en",
+                    "tenant",
+                    "tipo_documento",
+                    "track_id"
+                ]
+            },
+            "DocumentoECFDetail": {
+                "type": "object",
+                "description": "Detalle — incluye xml_unsigned pero nunca xml_signed.",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "encf": {
+                        "type": "string",
+                        "description": "e-NCF asignado (13 caracteres alfanuméricos)",
+                        "maxLength": 13
+                    },
+                    "estado": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/EstadoDocumentoEnum"
+                            }
+                        ],
+                        "readOnly": true
+                    },
+                    "track_id": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "TrackId asignado por la DGII al recibir el e-CF"
+                    },
+                    "dgii_response": {
+                        "readOnly": true,
+                        "nullable": true,
+                        "description": "Respuesta completa de la DGII (JSON)"
+                    },
+                    "fecha_emision": {
+                        "type": "string",
+                        "format": "date"
+                    },
+                    "creado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "firmado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "enviado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "aceptado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "rechazado_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "contingencia_en": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "certificado": {
+                        "type": "integer",
+                        "nullable": true
+                    },
+                    "xml_unsigned_hex": {
+                        "type": "string",
+                        "description": "XML unsigned en formato hexadecimal",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "aceptado_en",
+                    "contingencia_en",
+                    "creado_en",
+                    "dgii_response",
+                    "encf",
+                    "enviado_en",
+                    "estado",
+                    "fecha_emision",
+                    "firmado_en",
+                    "id",
+                    "rechazado_en",
+                    "tenant",
+                    "tipo_documento",
+                    "track_id",
+                    "xml_unsigned_hex"
+                ]
+            },
+            "DocumentoECFRequest": {
+                "type": "object",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "encf": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "e-NCF asignado (13 caracteres alfanuméricos)",
+                        "maxLength": 13
+                    },
+                    "fecha_emision": {
+                        "type": "string",
+                        "format": "date"
+                    },
+                    "certificado": {
+                        "type": "integer",
+                        "nullable": true
+                    }
+                },
+                "required": [
+                    "encf",
+                    "fecha_emision",
+                    "tenant",
+                    "tipo_documento"
+                ]
+            },
+            "EnviarDocumentoRequest": {
+                "type": "object",
+                "description": "Input para la acción enviar_a_dgii.",
+                "properties": {
+                    "token": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Token de autenticación de la DGII (bearer)."
+                    }
+                },
+                "required": [
+                    "token"
+                ]
+            },
+            "EstadoCertificadoEnum": {
+                "enum": [
+                    "activo",
+                    "vencido",
+                    "revocado"
+                ],
+                "type": "string",
+                "description": "* `activo` - Activo\n* `vencido` - Vencido\n* `revocado` - Revocado"
+            },
+            "EstadoDocumentoEnum": {
+                "enum": [
+                    "borrador",
+                    "firmado",
+                    "enviado",
+                    "aceptado",
+                    "rechazado",
+                    "en_contingencia"
+                ],
+                "type": "string",
+                "description": "* `borrador` - Borrador\n* `firmado` - Firmado\n* `enviado` - Enviado a DGII\n* `aceptado` - Aceptado\n* `rechazado` - Rechazado\n* `en_contingencia` - En Contingencia"
+            },
+            "FirmarDocumentoRequest": {
+                "type": "object",
+                "description": "Input para la acción firmar.",
+                "properties": {
+                    "certificado_id": {
+                        "type": "integer",
+                        "description": "ID del certificado a usar para firmar."
+                    }
+                },
+                "required": [
+                    "certificado_id"
+                ]
+            },
+            "FormatoEnum": {
+                "enum": [
+                    "xml",
+                    "base64"
+                ],
+                "type": "string",
+                "description": "* `xml` - xml\n* `base64` - base64"
+            },
+            "PaginatedCertificadoDigitalReadList": {
+                "type": "object",
+                "required": [
+                    "count",
+                    "results"
+                ],
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "next": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=4"
+                    },
+                    "previous": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=2"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/CertificadoDigitalRead"
+                        }
+                    }
+                }
+            },
+            "PaginatedDocumentoECFList": {
+                "type": "object",
+                "required": [
+                    "count",
+                    "results"
+                ],
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "next": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=4"
+                    },
+                    "previous": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=2"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/DocumentoECF"
+                        }
+                    }
+                }
+            },
+            "PaginatedSecuenciaNCFList": {
+                "type": "object",
+                "required": [
+                    "count",
+                    "results"
+                ],
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "next": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=4"
+                    },
+                    "previous": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=2"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/SecuenciaNCF"
+                        }
+                    }
+                }
+            },
+            "PaginatedTenantList": {
+                "type": "object",
+                "required": [
+                    "count",
+                    "results"
+                ],
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "next": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=4"
+                    },
+                    "previous": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=2"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Tenant"
+                        }
+                    }
+                }
+            },
+            "PaginatedWebhookSubscriptionList": {
+                "type": "object",
+                "required": [
+                    "count",
+                    "results"
+                ],
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "next": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=4"
+                    },
+                    "previous": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=2"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/WebhookSubscription"
+                        }
+                    }
+                }
+            },
+            "PatchedCertificadoDigitalRequest": {
+                "type": "object",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "certificado_p12_b64": {
+                        "type": "string",
+                        "writeOnly": true,
+                        "minLength": 1,
+                        "description": "Contenido del .p12 en base64."
+                    },
+                    "password": {
+                        "type": "string",
+                        "writeOnly": true,
+                        "minLength": 1,
+                        "description": "Contraseña del .p12 (se cifra con Fernet antes de guardar)."
+                    },
+                    "fecha_activacion": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date-time"
+                    },
+                    "estado": {
+                        "$ref": "#/components/schemas/EstadoCertificadoEnum"
+                    }
+                }
+            },
+            "PatchedDocumentoECFRequest": {
+                "type": "object",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "encf": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "e-NCF asignado (13 caracteres alfanuméricos)",
+                        "maxLength": 13
+                    },
+                    "fecha_emision": {
+                        "type": "string",
+                        "format": "date"
+                    },
+                    "certificado": {
+                        "type": "integer",
+                        "nullable": true
+                    }
+                }
+            },
+            "PatchedSecuenciaNCFRequest": {
+                "type": "object",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "description": "Tipo de e-CF (31, 32, 33, 34...)\n\n* `31` - Factura de Crédito Fiscal\n* `32` - Factura de Consumo\n* `33` - Nota de Débito\n* `34` - Nota de Crédito\n* `41` - Compras\n* `43` - Gastos Menores\n* `44` - Regímenes Especiales\n* `45` - Gubernamental\n* `46` - Comprobante de Exportaciones\n* `47` - Comprobante para Pagos al Exterior",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "rango_inicio": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Primer número autorizado por la DGII"
+                    },
+                    "rango_fin": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Último número autorizado por la DGII"
+                    },
+                    "proximo_numero": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Siguiente número disponible (se incrementa al reservar)"
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Fecha de vencimiento de la secuencia ante la DGII"
+                    },
+                    "activa": {
+                        "type": "boolean"
+                    }
+                }
+            },
+            "PatchedTenantRequest": {
+                "type": "object",
+                "properties": {
+                    "rnc": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "RNC del contribuyente (9 u 11 dígitos)",
+                        "maxLength": 11
+                    },
+                    "razon_social": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 150
+                    },
+                    "nombre_comercial": {
+                        "type": "string",
+                        "maxLength": 150
+                    },
+                    "direccion": {
+                        "type": "string",
+                        "maxLength": 200
+                    },
+                    "municipio": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "provincia": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "telefono": {
+                        "type": "string",
+                        "maxLength": 12
+                    },
+                    "correo": {
+                        "oneOf": [
+                            {
+                                "type": "string",
+                                "format": "email",
+                                "maxLength": 254
+                            },
+                            {
+                                "type": "string",
+                                "maxLength": 0
+                            }
+                        ]
+                    },
+                    "ambiente": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/AmbienteDGIIEnum"
+                            }
+                        ],
+                        "description": "Ambiente DGII: Testecf(1), Certecf(2), eCF(3)\n\n* `1` - Testecf (pruebas)\n* `2` - Certecf (certificación)\n* `3` - eCF (producción)",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "activo": {
+                        "type": "boolean"
+                    }
+                }
+            },
+            "PatchedWebhookSubscriptionRequest": {
+                "type": "object",
+                "description": "CRUD serializer para suscripciones a webhooks.",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "minLength": 1,
+                        "description": "URL que recibirá las notificaciones POST.",
+                        "maxLength": 200
+                    },
+                    "events": {
+                        "description": "Lista de eventos: ['aceptado', 'rechazado', 'enviado', 'consultar_estado']"
+                    },
+                    "secret": {
+                        "type": "string",
+                        "description": "Secret para firmar payload HMAC-SHA256.",
+                        "maxLength": 200
+                    },
+                    "activo": {
+                        "type": "boolean"
+                    }
+                }
+            },
+            "RecibirECFRequest": {
+                "type": "object",
+                "description": "Input para recibir un e-CF de otro contribuyente.",
+                "properties": {
+                    "tenant": {
+                        "type": "integer",
+                        "description": "ID del tenant receptor."
+                    },
+                    "xml_signed": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "XML firmado del e-CF recibido (string o base64)."
+                    },
+                    "formato": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/FormatoEnum"
+                            }
+                        ],
+                        "default": "xml",
+                        "description": "Formato del campo xml_signed.\n\n* `xml` - xml\n* `base64` - base64"
+                    }
+                },
+                "required": [
+                    "tenant",
+                    "xml_signed"
+                ]
+            },
+            "ReservarNumero": {
+                "type": "object",
+                "description": "Respuesta de la acción reservar_siguiente_numero.",
+                "properties": {
+                    "numero_reservado": {
+                        "type": "integer"
+                    },
+                    "proximo_numero": {
+                        "type": "integer"
+                    },
+                    "agotada": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "agotada",
+                    "numero_reservado",
+                    "proximo_numero"
+                ]
+            },
+            "SecuenciaNCF": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "description": "Tipo de e-CF (31, 32, 33, 34...)\n\n* `31` - Factura de Crédito Fiscal\n* `32` - Factura de Consumo\n* `33` - Nota de Débito\n* `34` - Nota de Crédito\n* `41` - Compras\n* `43` - Gastos Menores\n* `44` - Regímenes Especiales\n* `45` - Gubernamental\n* `46` - Comprobante de Exportaciones\n* `47` - Comprobante para Pagos al Exterior",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "rango_inicio": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Primer número autorizado por la DGII"
+                    },
+                    "rango_fin": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Último número autorizado por la DGII"
+                    },
+                    "proximo_numero": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Siguiente número disponible (se incrementa al reservar)"
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Fecha de vencimiento de la secuencia ante la DGII"
+                    },
+                    "activa": {
+                        "type": "boolean"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "created_at",
+                    "fecha_vencimiento",
+                    "id",
+                    "proximo_numero",
+                    "rango_fin",
+                    "rango_inicio",
+                    "tenant",
+                    "tipo_documento",
+                    "updated_at"
+                ]
+            },
+            "SecuenciaNCFRequest": {
+                "type": "object",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "tipo_documento": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/TipoDocumentoEnum"
+                            }
+                        ],
+                        "description": "Tipo de e-CF (31, 32, 33, 34...)\n\n* `31` - Factura de Crédito Fiscal\n* `32` - Factura de Consumo\n* `33` - Nota de Débito\n* `34` - Nota de Crédito\n* `41` - Compras\n* `43` - Gastos Menores\n* `44` - Regímenes Especiales\n* `45` - Gubernamental\n* `46` - Comprobante de Exportaciones\n* `47` - Comprobante para Pagos al Exterior",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "rango_inicio": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Primer número autorizado por la DGII"
+                    },
+                    "rango_fin": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Último número autorizado por la DGII"
+                    },
+                    "proximo_numero": {
+                        "type": "integer",
+                        "maximum": 2147483647,
+                        "minimum": 0,
+                        "description": "Siguiente número disponible (se incrementa al reservar)"
+                    },
+                    "fecha_vencimiento": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "Fecha de vencimiento de la secuencia ante la DGII"
+                    },
+                    "activa": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "fecha_vencimiento",
+                    "proximo_numero",
+                    "rango_fin",
+                    "rango_inicio",
+                    "tenant",
+                    "tipo_documento"
+                ]
+            },
+            "Tenant": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "rnc": {
+                        "type": "string",
+                        "description": "RNC del contribuyente (9 u 11 dígitos)",
+                        "maxLength": 11
+                    },
+                    "razon_social": {
+                        "type": "string",
+                        "maxLength": 150
+                    },
+                    "nombre_comercial": {
+                        "type": "string",
+                        "maxLength": 150
+                    },
+                    "direccion": {
+                        "type": "string",
+                        "maxLength": 200
+                    },
+                    "municipio": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "provincia": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "telefono": {
+                        "type": "string",
+                        "maxLength": 12
+                    },
+                    "correo": {
+                        "oneOf": [
+                            {
+                                "type": "string",
+                                "format": "email",
+                                "maxLength": 254
+                            },
+                            {
+                                "type": "string",
+                                "maxLength": 0
+                            }
+                        ]
+                    },
+                    "ambiente": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/AmbienteDGIIEnum"
+                            }
+                        ],
+                        "description": "Ambiente DGII: Testecf(1), Certecf(2), eCF(3)\n\n* `1` - Testecf (pruebas)\n* `2` - Certecf (certificación)\n* `3` - eCF (producción)",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "activo": {
+                        "type": "boolean"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "created_at",
+                    "id",
+                    "razon_social",
+                    "rnc",
+                    "updated_at"
+                ]
+            },
+            "TenantRequest": {
+                "type": "object",
+                "properties": {
+                    "rnc": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "RNC del contribuyente (9 u 11 dígitos)",
+                        "maxLength": 11
+                    },
+                    "razon_social": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 150
+                    },
+                    "nombre_comercial": {
+                        "type": "string",
+                        "maxLength": 150
+                    },
+                    "direccion": {
+                        "type": "string",
+                        "maxLength": 200
+                    },
+                    "municipio": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "provincia": {
+                        "type": "string",
+                        "maxLength": 100
+                    },
+                    "telefono": {
+                        "type": "string",
+                        "maxLength": 12
+                    },
+                    "correo": {
+                        "oneOf": [
+                            {
+                                "type": "string",
+                                "format": "email",
+                                "maxLength": 254
+                            },
+                            {
+                                "type": "string",
+                                "maxLength": 0
+                            }
+                        ]
+                    },
+                    "ambiente": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/AmbienteDGIIEnum"
+                            }
+                        ],
+                        "description": "Ambiente DGII: Testecf(1), Certecf(2), eCF(3)\n\n* `1` - Testecf (pruebas)\n* `2` - Certecf (certificación)\n* `3` - eCF (producción)",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                    },
+                    "activo": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "razon_social",
+                    "rnc"
+                ]
+            },
+            "TipoDocumentoEnum": {
+                "enum": [
+                    31,
+                    32,
+                    33,
+                    34,
+                    41,
+                    43,
+                    44,
+                    45,
+                    46,
+                    47
+                ],
+                "type": "integer",
+                "description": "* `31` - Factura de Crédito Fiscal\n* `32` - Factura de Consumo\n* `33` - Nota de Débito\n* `34` - Nota de Crédito\n* `41` - Compras\n* `43` - Gastos Menores\n* `44` - Regímenes Especiales\n* `45` - Gubernamental\n* `46` - Comprobante de Exportaciones\n* `47` - Comprobante para Pagos al Exterior"
+            },
+            "TokenObtainPair": {
+                "type": "object",
+                "properties": {
+                    "access": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "refresh": {
+                        "type": "string",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "access",
+                    "refresh"
+                ]
+            },
+            "TokenObtainPairRequest": {
+                "type": "object",
+                "properties": {
+                    "username": {
+                        "type": "string",
+                        "writeOnly": true,
+                        "minLength": 1
+                    },
+                    "password": {
+                        "type": "string",
+                        "writeOnly": true,
+                        "minLength": 1
+                    }
+                },
+                "required": [
+                    "password",
+                    "username"
+                ]
+            },
+            "TokenRefresh": {
+                "type": "object",
+                "properties": {
+                    "access": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "refresh": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "access",
+                    "refresh"
+                ]
+            },
+            "TokenRefreshRequest": {
+                "type": "object",
+                "properties": {
+                    "refresh": {
+                        "type": "string",
+                        "minLength": 1
+                    }
+                },
+                "required": [
+                    "refresh"
+                ]
+            },
+            "User": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "username": {
+                        "type": "string",
+                        "title": "Nombre de usuario",
+                        "description": "Requerido. 150 carácteres como máximo. Únicamente letras, dígitos y @/./+/-/_ ",
+                        "pattern": "^[\\w.@+-]+$",
+                        "maxLength": 150
+                    },
+                    "email": {
+                        "title": "Dirección de correo electrónico",
+                        "oneOf": [
+                            {
+                                "type": "string",
+                                "format": "email",
+                                "maxLength": 254
+                            },
+                            {
+                                "type": "string",
+                                "maxLength": 0
+                            }
+                        ]
+                    },
+                    "first_name": {
+                        "type": "string",
+                        "title": "Nombre",
+                        "maxLength": 150
+                    },
+                    "last_name": {
+                        "type": "string",
+                        "title": "Apellidos",
+                        "maxLength": 150
+                    }
+                },
+                "required": [
+                    "id",
+                    "username"
+                ]
+            },
+            "WebhookSubscription": {
+                "type": "object",
+                "description": "CRUD serializer para suscripciones a webhooks.",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "description": "URL que recibirá las notificaciones POST.",
+                        "maxLength": 200
+                    },
+                    "events": {
+                        "description": "Lista de eventos: ['aceptado', 'rechazado', 'enviado', 'consultar_estado']"
+                    },
+                    "secret": {
+                        "type": "string",
+                        "description": "Secret para firmar payload HMAC-SHA256.",
+                        "maxLength": 200
+                    },
+                    "activo": {
+                        "type": "boolean"
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "created_at",
+                    "id",
+                    "tenant",
+                    "url"
+                ]
+            },
+            "WebhookSubscriptionRequest": {
+                "type": "object",
+                "description": "CRUD serializer para suscripciones a webhooks.",
+                "properties": {
+                    "tenant": {
+                        "type": "integer"
+                    },
+                    "url": {
+                        "type": "string",
+                        "format": "uri",
+                        "minLength": 1,
+                        "description": "URL que recibirá las notificaciones POST.",
+                        "maxLength": 200
+                    },
+                    "events": {
+                        "description": "Lista de eventos: ['aceptado', 'rechazado', 'enviado', 'consultar_estado']"
+                    },
+                    "secret": {
+                        "type": "string",
+                        "description": "Secret para firmar payload HMAC-SHA256.",
+                        "maxLength": 200
+                    },
+                    "activo": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "tenant",
+                    "url"
+                ]
+            }
+        },
+        "securitySchemes": {
+            "jwtAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT"
+            }
+        }
+    },
+    "tags": [
+        {
+            "name": "Auth",
+            "description": "JWT login, refresh, usuario actual"
+        },
+        {
+            "name": "Tenants",
+            "description": "CRUD de empresas contribuyentes"
+        },
+        {
+            "name": "Certificados",
+            "description": "Upload y gestión de certificados .p12"
+        },
+        {
+            "name": "Secuencias NCF",
+            "description": "Secuencias de numeración NCF"
+        },
+        {
+            "name": "Documentos e-CF",
+            "description": "CRUD + ciclo de vida de documentos fiscales"
+        },
+        {
+            "name": "Receptor",
+            "description": "Recepción de e-CF de otros contribuyentes"
+        },
+        {
+            "name": "Build XML",
+            "description": "Construcción de XML sin firmar"
+        },
+        {
+            "name": "Catálogos",
+            "description": "Catálogos DGII (unidades, tipos, etc.)"
+        },
+        {
+            "name": "Export",
+            "description": "Descarga de XML y historial"
+        },
+        {
+            "name": "Webhooks",
+            "description": "Suscripciones a notificaciones de estado"
+        }
+    ]
+}
