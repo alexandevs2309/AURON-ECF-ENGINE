@@ -97,9 +97,25 @@ def sign_ecf(
 
 def _parse_xml(xml_bytes: bytes) -> etree._Element:
     try:
-        return etree.fromstring(xml_bytes)
+        return etree.fromstring(xml_bytes, parser=_safe_parser())
     except etree.XMLSyntaxError as exc:
         raise InvalidXMLError(f"XML de entrada inválido: {exc}") from exc
+
+
+def _safe_parser() -> etree.XMLParser:
+    """Parser XML seguro contra XXE (XML External Entity attacks).
+
+    Desactiva:
+    - resolve_entities: Previene entidades externas como file:///etc/passwd
+    - no_network: Previene requests de red desde el XML (SSRF)
+    - dtd_validation: Previene DTD externos
+    """
+    return etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        dtd_validation=False,
+        load_dtd=False,
+    )
 
 
 def _ensure_fecha_hora_firma(root: etree._Element) -> None:

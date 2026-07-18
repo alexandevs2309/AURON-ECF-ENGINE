@@ -20,7 +20,7 @@ if not os.environ.get("DB_ENGINE"):
         _conn = _pg.connect(
             dbname="postgres",
             user=os.environ.get("DB_USER", "auron"),
-            password=os.environ.get("DB_PASSWORD", "auron_dev_2026"),
+            password=os.environ.get("DB_PASSWORD", ""),
             host=os.environ.get("DB_HOST", "localhost"),
             port=os.environ.get("DB_PORT", "5432"),
         )
@@ -28,16 +28,18 @@ if not os.environ.get("DB_ENGINE"):
         os.environ["DB_ENGINE"] = "django.db.backends.postgresql"
         os.environ.setdefault("DB_NAME", "auron_ecf_test")
         os.environ.setdefault("DB_USER", "auron")
-        os.environ.setdefault("DB_PASSWORD", "auron_dev_2026")
         os.environ.setdefault("DB_HOST", "localhost")
         os.environ.setdefault("DB_PORT", "5432")
     except Exception:
         pass
 
-SECRET_KEY = os.environ.get(
-    "DJANGO_SECRET_KEY",
-    "django-insecure-dev-only-change-in-production",
-)
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
+if not SECRET_KEY:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured(
+        "DJANGO_SECRET_KEY environment variable is required. "
+        "Generate one with: python -c \"from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())\""
+    )
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 
@@ -195,10 +197,10 @@ SPECTACULAR_SETTINGS = {
 
 # ── JWT Configuration ───────────────────────────────────────────────
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(hours=1),
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,
-    "BLACKLIST_AFTER_ROTATION": False,
+    "BLACKLIST_AFTER_ROTATION": True,
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 

@@ -28,6 +28,8 @@ from .exceptions import (
 from .retry import retry_dgii
 
 TESTECF_BASE = "https://ecf.dgii.gov.do/testecf"
+CERTIFICACION_BASE = "https://ecf.dgii.gov.do/certecf"
+PRODUCCION_BASE = "https://ecf.dgii.gov.do/ecf"
 SEED_ENDPOINT = "/autenticacion/api/autenticacion/semilla"
 VALIDATE_ENDPOINT = "/autenticacion/api/autenticacion/validarsemilla"
 RECEIVE_ECF_ENDPOINT = "/recepcion/api/facturaselectronicas"
@@ -36,15 +38,53 @@ QUERY_RESULT_ENDPOINT = "/consultaresultado/api/consultas/estado"
 QUERY_TRACKIDS_ENDPOINT = "/consultatrackids/api/trackids/consulta"
 QUERY_STATUS_ENDPOINT = "/consultaestado/api/consultas/estado"
 RFCE_BASE = "https://fc.dgii.gov.do/testecf/recepcionfc"
+RFCE_CERTIFICACION_BASE = "https://fc.dgii.gov.do/certecf/recepcionfc"
+RFCE_PRODUCCION_BASE = "https://fc.dgii.gov.do/recepcionfc"
 RFCE_ENDPOINT = "/api/recepcion/ecf"
 REQUEST_TIMEOUT = 30.0
+
+
+def get_base_url(ambiente: int) -> str:
+    """Obtiene la base URL según el ambiente DGII.
+
+    Args:
+        ambiente: 1=TESTECF, 2=CERTIFICACION, 3=PRODUCCION (ver AmbienteDGII)
+
+    Returns:
+        Base URL del ambiente correspondiente.
+    """
+    from ecf_data.models import AmbienteDGII
+    return {
+        AmbienteDGII.TEST: TESTECF_BASE,
+        AmbienteDGII.CERTIFICACION: CERTIFICACION_BASE,
+        AmbienteDGII.PRODUCCION: PRODUCCION_BASE,
+    }.get(ambiente, TESTECF_BASE)
+
+
+def get_rfce_base_url(ambiente: int) -> str:
+    """Obtiene la base URL RFCE según el ambiente DGII."""
+    return {
+        1: RFCE_BASE,
+        2: "https://fc.dgii.gov.do/certecf/recepcionfc",
+        3: "https://fc.dgii.gov.do/recepcionfc",
+    }.get(ambiente, RFCE_BASE)
+
+
+def _safe_parser() -> etree.XMLParser:
+    """Parser XML seguro contra XXE (XML External Entity attacks)."""
+    return etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        dtd_validation=False,
+        load_dtd=False,
+    )
 
 
 def get_access_token(
     p12_bytes: bytes,
     password: str,
     *,
-    base_url: str = TESTECF_BASE,
+    ambiente: int = 1,  # AmbienteDGII.TEST
     timeout: float = REQUEST_TIMEOUT,
 ) -> str:
     """
@@ -53,7 +93,7 @@ def get_access_token(
     Args:
         p12_bytes: Contenido del certificado .p12.
         password:  Contraseña del .p12.
-        base_url:  Base URL del ambiente (default: Testecf).
+        ambiente:  Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout:   Timeout en segundos para cada request HTTP.
 
     Returns:
@@ -64,6 +104,7 @@ def get_access_token(
         SeedSignError: La DGII rechazó la semilla firmada.
         CertificateNotAuthorizedError: El certificado no es válido para la DGII.
     """
+    base_url = get_base_url(ambiente)
     seed_xml = _fetch_seed(base_url, timeout)
     signed_xml = _sign_seed(seed_xml, p12_bytes, password)
     token = _validate_seed(signed_xml, base_url, timeout)
@@ -146,7 +187,7 @@ def _extract_token(resp: httpx.Response) -> str:
         raise SeedSignError(f"Token no encontrado en respuesta JSON: {data}")
 
     if "xml" in content_type or resp.content.startswith(b"<"):
-        root = etree.fromstring(resp.content)
+        root = etree.fromstring(resp.content, parser=_safe_parser())
         for tag in ("token", "Token", "accessToken"):
             el = root.find(tag)
             if el is not None and el.text:
@@ -167,7 +208,7 @@ def submit_ecf(
     signed_xml: bytes,
     token: str,
     *,
-    base_url: str = TESTECF_BASE,
+    ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> dict:
     """
@@ -176,7 +217,7 @@ def submit_ecf(
     Args:
         signed_xml: XML del e-CF firmado digitalmente.
         token:      Token de autenticación (obtenido de get_access_token).
-        base_url:   Base URL del ambiente.
+        ambiente:   Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout:    Timeout en segundos.
 
     Returns:
@@ -186,6 +227,7 @@ def submit_ecf(
         ECFSubmitError: Error de red o HTTP al enviar.
         ECFRejectionError: La DGII rechazó el e-CF.
     """
+    base_url = get_base_url(ambiente)
     url = f"{base_url}{RECEIVE_ECF_ENDPOINT}"
     headers = {"Authorization": f"bearer {token}"}
 
@@ -206,6 +248,14 @@ def submit_ecf(
         raise ECFSubmitError(
             f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}"
         )
+    if resp.status_code == 429:
+        # Rate limited by DGII - temporary, retryable
+        retry_after = resp.headers.get("Retry-After")
+        raise TemporaryDGIIError(
+            f"HTTP 429 (rate limited) al enviar e-CF: {resp.text[:300]}",
+            retry_after=retry_after,
+            status_code=429,
+        )
     if resp.status_code not in (200, 201, 400):
         raise PermanentRejectionError(
             f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}",
@@ -222,7 +272,7 @@ def anular_ecf(
     motivo: str,
     token: str,
     *,
-    base_url: str = TESTECF_BASE,
+    ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> dict:
     """Envía una solicitud de anulación de e-CF a la DGII.
@@ -232,7 +282,7 @@ def anular_ecf(
         rnc_emisor: RNC del emisor.
         motivo: Motivo de la anulación.
         token: Token de autenticación.
-        base_url: Base URL del ambiente.
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout: Timeout en segundos.
 
     Returns:
@@ -242,6 +292,7 @@ def anular_ecf(
         ECFSubmitError: Error de red o HTTP.
         ECFRejectionError: La DGII rechazó la anulación.
     """
+    base_url = get_base_url(ambiente)
     url = f"{base_url}{ANULAR_ENDPOINT}"
     headers = {"Authorization": f"bearer {token}"}
 
@@ -268,6 +319,13 @@ def anular_ecf(
         raise ECFSubmitError(
             f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}"
         )
+    if resp.status_code == 429:
+        retry_after = resp.headers.get("Retry-After")
+        raise TemporaryDGIIError(
+            f"HTTP 429 (rate limited) al anular e-CF: {resp.text[:300]}",
+            retry_after=retry_after,
+            status_code=429,
+        )
     if resp.status_code not in (200, 201, 400):
         raise ECFSubmitError(
             f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}"
@@ -281,7 +339,7 @@ def query_result_by_trackid(
     track_id: str,
     token: str,
     *,
-    base_url: str = TESTECF_BASE,
+    ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> dict:
     """
@@ -290,7 +348,7 @@ def query_result_by_trackid(
     Args:
         track_id: TrackId devuelto por submit_ecf().
         token:    Token de autenticación.
-        base_url: Base URL del ambiente.
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout:  Timeout en segundos.
 
     Returns:
@@ -300,6 +358,7 @@ def query_result_by_trackid(
     Raises:
         TrackIdQueryError: Error de red o HTTP.
     """
+    base_url = get_base_url(ambiente)
     url = f"{base_url}{QUERY_RESULT_ENDPOINT}"
     params = {"trackid": track_id}
     headers = {"Authorization": f"bearer {token}"}
@@ -328,7 +387,7 @@ def query_trackids(
     encf: str,
     token: str,
     *,
-    base_url: str = TESTECF_BASE,
+    ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> list[dict]:
     """
@@ -338,7 +397,7 @@ def query_trackids(
         rnc_emisor: RNC del emisor.
         encf:       Número de comprobante fiscal electrónico.
         token:      Token de autenticación.
-        base_url:   Base URL del ambiente.
+        ambiente:   Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout:    Timeout en segundos.
 
     Returns:
@@ -347,6 +406,7 @@ def query_trackids(
     Raises:
         TrackIdQueryError: Error de red o HTTP.
     """
+    base_url = get_base_url(ambiente)
     url = f"{base_url}{QUERY_TRACKIDS_ENDPOINT}"
     params = {"rncemisor": rnc_emisor, "encf": encf}
     headers = {"Authorization": f"bearer {token}"}
@@ -377,7 +437,7 @@ def query_status(
     *,
     rnc_comprador: str = "",
     codigo_seguridad: str = "",
-    base_url: str = TESTECF_BASE,
+    ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> dict:
     """
@@ -389,7 +449,7 @@ def query_status(
         token:            Token de autenticación.
         rnc_comprador:    RNC del comprador (opcional).
         codigo_seguridad: Código de seguridad del e-CF (opcional).
-        base_url:         Base URL del ambiente.
+        ambiente:         Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout:          Timeout en segundos.
 
     Returns:
@@ -400,6 +460,7 @@ def query_status(
     Raises:
         TrackIdQueryError: Error de red o HTTP.
     """
+    base_url = get_base_url(ambiente)
     url = f"{base_url}{QUERY_STATUS_ENDPOINT}"
     params = {
         "rncemisor": rnc_emisor,
@@ -435,7 +496,7 @@ def submit_rfce(
     signed_xml: bytes,
     token: str,
     *,
-    rfce_base: str = RFCE_BASE,
+    ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> dict:
     """
@@ -446,7 +507,7 @@ def submit_rfce(
     Args:
         signed_xml: XML del RFCE firmado digitalmente.
         token:      Token de autenticación.
-        rfce_base:  Base URL del servicio RFCE (dominio fc.dgii.gov.do).
+        ambiente:   Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout:    Timeout en segundos.
 
     Returns:
@@ -456,6 +517,7 @@ def submit_rfce(
         ECFSubmitError: Error de red o HTTP.
         ECFRejectionError: La DGII rechazó el RFCE.
     """
+    rfce_base = get_rfce_base_url(ambiente)
     url = f"{rfce_base}{RFCE_ENDPOINT}"
     headers = {"Authorization": f"bearer {token}"}
 
@@ -475,6 +537,13 @@ def submit_rfce(
     if resp.status_code >= 500:
         raise ECFSubmitError(
             f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}"
+        )
+    if resp.status_code == 429:
+        retry_after = resp.headers.get("Retry-After")
+        raise TemporaryDGIIError(
+            f"HTTP 429 (rate limited) al enviar RFCE: {resp.text[:300]}",
+            retry_after=retry_after,
+            status_code=429,
         )
     if resp.status_code not in (200, 201, 400):
         raise PermanentRejectionError(
@@ -504,7 +573,7 @@ def _parse_response(resp: httpx.Response, error_cls: type) -> dict:
         raise error_cls(f"Respuesta inesperada de DGII: {data}")
 
     if "xml" in content_type or resp.content.startswith(b"<"):
-        root = etree.fromstring(resp.content)
+        root = etree.fromstring(resp.content, parser=_safe_parser())
         result = {}
         for child in root:
             result[child.tag] = child.text
@@ -526,7 +595,7 @@ def _parse_response_list(resp: httpx.Response) -> list[dict]:
         raise TrackIdQueryError(f"Respuesta inesperada de DGII: {data}")
 
     if "xml" in content_type or resp.content.startswith(b"<"):
-        root = etree.fromstring(resp.content)
+        root = etree.fromstring(resp.content, parser=_safe_parser())
         items = []
         for item in root:
             d = {}

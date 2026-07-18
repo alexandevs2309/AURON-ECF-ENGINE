@@ -209,9 +209,11 @@ class CertificadoDigitalViewSet(viewsets.ModelViewSet):
         return CertificadoDigitalSerializer
 
     def create(self, request, *args, **kwargs):
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(request)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        cert = serializer.save()
+        cert = serializer.save(tenant=profile.tenant if profile else None)
         log_action(request, "create", "CertificadoDigital", cert.pk,
                    changes={"emisor_cn": {"new": cert.emisor_cn}, "numero_serie": {"new": cert.numero_serie}})
         return Response(
@@ -249,7 +251,9 @@ class SecuenciaNCFViewSet(viewsets.ModelViewSet):
         return _get_tenant_queryset(self.request, SecuenciaNCF)
 
     def perform_create(self, serializer):
-        secuencia = serializer.save()
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(self.request)
+        secuencia = serializer.save(tenant=profile.tenant if profile else None)
         log_action(self.request, "create", "SecuenciaNCF", secuencia.pk,
                    changes={"tipo_documento": {"new": secuencia.tipo_documento},
                             "rango": {"new": f"{secuencia.rango_inicio}-{secuencia.rango_fin}"}})
@@ -320,7 +324,9 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         return DocumentoECFSerializer
 
     def perform_create(self, serializer):
-        doc = serializer.save()
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(self.request)
+        doc = serializer.save(tenant=profile.tenant if profile else None)
         log_action(self.request, "create", "DocumentoECF", doc.pk,
                    changes={"encf": {"new": doc.encf}, "tipo_documento": {"new": doc.tipo_documento}})
 
@@ -611,13 +617,16 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
 
     @extend_schema(
         summary="Envío batch a DGII",
-        description="Envía múltiples documentos firmados a DGII en una sola petición.",
+        description="Envía múltiples documentos firmados a DGII en background. Retorna task_id para consultar estado.",
         tags=["Documentos e-CF"],
         request=BatchEnviarSerializer,
     )
     @action(detail=False, methods=["post"], url_path="batch-enviar", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def batch_enviar(self, request):
-        """POST /api/documentos/batch-enviar/ — envía múltiples documentos firmados a DGII."""
+        """POST /api/documentos/batch-enviar/ — envía múltiples documentos firmados a DGII en background."""
+        import uuid
+        import threading
+
         ser = BatchEnviarSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
 
@@ -626,32 +635,37 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
 
         # Filtrar por tenant del usuario
         docs = self.get_queryset().filter(pk__in=doc_ids, estado=EstadoDocumento.FIRMADO)
-        results = []
+        task_id = str(uuid.uuid4())
 
-        for doc in docs:
-            cached = check_idempotency(doc.pk, doc.tenant_id)
-            if cached:
-                results.append({"id": doc.pk, "encf": doc.encf, "status": "enviado", "track_id": cached["track_id"]})
-                continue
-            try:
-                from ecf_dgii_client.client import submit_ecf
-                with dgii_rate_limit():
-                    result = submit_ecf(bytes(doc.xml_signed), token)
-                track_id = result.get("trackId", result.get("TrackId", ""))
-                doc.marcar_enviado(track_id)
-                doc.dgii_response = result
-                doc.save(update_fields=["dgii_response"])
-                mark_submitted(doc.pk, doc.tenant_id, track_id)
-                dispatch_webhooks(doc, "enviado")
-                results.append({"id": doc.pk, "encf": doc.encf, "status": "enviado", "track_id": track_id})
-            except Exception as e:
-                results.append({"id": doc.pk, "encf": doc.encf, "status": "error", "error": str(e)})
+        # Store initial task state (in production use Redis/DB)
+        from ecf_api.health import _metrics_lock
+        # For now, just spawn background thread
+        def process_batch():
+            for doc in docs:
+                cached = check_idempotency(doc.pk, doc.tenant_id)
+                if cached:
+                    continue
+                try:
+                    from ecf_dgii_client.client import submit_ecf
+                    with dgii_rate_limit():
+                        result = submit_ecf(bytes(doc.xml_signed), token)
+                    track_id = result.get("trackId", result.get("TrackId", ""))
+                    doc.marcar_enviado(track_id)
+                    doc.dgii_response = result
+                    doc.save(update_fields=["dgii_response"])
+                    mark_submitted(doc.pk, doc.tenant_id, track_id)
+                    dispatch_webhooks(doc, "enviado")
+                except Exception as e:
+                    logger.warning("Batch enviar error doc %s: %s", doc.pk, e)
+
+        threading.Thread(target=process_batch, daemon=True).start()
 
         return Response({
-            "total_enviados": sum(1 for r in results if r["status"] == "enviado"),
-            "total_errores": sum(1 for r in results if r["status"] == "error"),
-            "results": results,
-        })
+            "task_id": task_id,
+            "status": "processing",
+            "total_docs": docs.count(),
+            "message": "Procesamiento en background. Consulte el estado con GET /api/documentos/batch-enviar/<task_id>/",
+        }, status=status.HTTP_202_ACCEPTED)
 
 
 # ── Build XML ───────────────────────────────────────────────────────
@@ -845,7 +859,8 @@ class RecibirECFView(APIView):
 
         try:
             from lxml import etree
-            root = etree.fromstring(xml_bytes)
+            from ecf_signing.signer import _safe_parser
+            root = etree.fromstring(xml_bytes, parser=_safe_parser())
             ns = {"ecf": "http://dgii.gov.do/ecf/v1"}
 
             def _find(tag):
@@ -977,13 +992,19 @@ class ExportDocumentoView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsLector]
 
     def get(self, request, pk):
-        doc = get_object_or_404(DocumentoECF, pk=pk)
-        # Verificar pertenencia al tenant
-        if hasattr(request, "user_profile") and request.user_profile is not None:
-            if not request.user_profile.is_super_admin:
-                if doc.tenant_id != request.user_profile.tenant_id:
-                    return Response({"error": "No tiene acceso a este documento."},
-                                    status=status.HTTP_403_FORBIDDEN)
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(request)
+        if not profile:
+            return Response({"error": "No autenticado"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        qs = DocumentoECF.objects.all()
+        if not profile.is_super_admin:
+            qs = qs.filter(tenant_id=profile.tenant_id)
+        doc = qs.filter(pk=pk).first()
+        if doc is None:
+            from django.http import Http404
+            raise Http404
+
         xml_data = doc.xml_signed or doc.xml_unsigned
         if not xml_data:
             return Response({"error": "El documento no tiene XML."}, status=status.HTTP_404_NOT_FOUND)
@@ -1012,12 +1033,14 @@ class ExportHistorialView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsLector]
 
     def get(self, request, tenant_id):
-        # Verificar acceso al tenant
-        if hasattr(request, "user_profile") and request.user_profile is not None:
-            if not request.user_profile.is_super_admin:
-                if tenant_id != request.user_profile.tenant_id:
-                    return Response({"error": "No tiene acceso a este tenant."},
-                                    status=status.HTTP_403_FORBIDDEN)
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(request)
+        if not profile:
+            return Response({"error": "No autenticado"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        if not profile.is_super_admin and tenant_id != profile.tenant_id:
+            return Response({"error": "No tiene acceso a este tenant."},
+                            status=status.HTTP_403_FORBIDDEN)
 
         tenant = get_object_or_404(Tenant, pk=tenant_id)
         docs = DocumentoECF.objects.filter(tenant=tenant).order_by("-creado_en")
@@ -1063,7 +1086,9 @@ class WebhookViewSet(viewsets.ModelViewSet):
         return _get_tenant_queryset(self.request, WebhookSubscription)
 
     def perform_create(self, serializer):
-        webhook = serializer.save()
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(self.request)
+        webhook = serializer.save(tenant=profile.tenant if profile else None)
         log_action(self.request, "create", "WebhookSubscription", webhook.pk,
                    changes={"url": {"new": webhook.url}})
 

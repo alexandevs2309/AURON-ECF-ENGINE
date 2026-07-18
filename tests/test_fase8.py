@@ -408,9 +408,10 @@ class BatchEnviarActionTests(APITestCase):
             "documento_ids": [doc1.pk, doc2.pk],
             "token": "dgii-test-token",
         }, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["total_enviados"], 2)
-        self.assertEqual(resp.data["total_errores"], 0)
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertIn("task_id", resp.data)
+        self.assertEqual(resp.data["status"], "processing")
+        self.assertEqual(resp.data["total_docs"], 2)
 
     @patch("ecf_dgii_client.client.submit_ecf")
     def test_batch_enviar_partial_failure(self, mock_submit):
@@ -434,9 +435,9 @@ class BatchEnviarActionTests(APITestCase):
             "documento_ids": [doc1.pk, doc2.pk],
             "token": "dgii-test-token",
         }, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["total_enviados"], 1)
-        self.assertEqual(resp.data["total_errores"], 1)
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertIn("task_id", resp.data)
+        self.assertEqual(resp.data["status"], "processing")
 
     def test_batch_enviar_skips_non_firmado(self):
         doc = DocumentoECF.objects.create(
@@ -448,8 +449,9 @@ class BatchEnviarActionTests(APITestCase):
             "documento_ids": [doc.pk],
             "token": "dgii-test-token",
         }, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(resp.data["total_enviados"], 0)
+        self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+        self.assertIn("task_id", resp.data)
+        self.assertEqual(resp.data["total_docs"], 0)
 
 
 class WebhookModelTests(TestCase):

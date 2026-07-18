@@ -68,7 +68,7 @@ class CertificadoDigitalSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = [
-            "id", "emisor_cn", "numero_serie", "created_at",
+            "id", "tenant", "emisor_cn", "numero_serie", "created_at",
         ]
 
     def validate_certificado_p12_b64(self, value):
@@ -130,7 +130,7 @@ class SecuenciaNCFSerializer(serializers.ModelSerializer):
             "fecha_vencimiento", "activa",
             "created_at", "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "tenant", "created_at", "updated_at"]
 
 
 class ReservarNumeroSerializer(serializers.Serializer):
@@ -154,7 +154,7 @@ class DocumentoECFSerializer(serializers.ModelSerializer):
             "certificado",
         ]
         read_only_fields = [
-            "id", "estado", "track_id", "dgii_response",
+            "id", "tenant", "estado", "track_id", "dgii_response",
             "creado_en", "firmado_en", "enviado_en",
             "aceptado_en", "rechazado_en", "contingencia_en",
             "observado_en", "anulado_en",
@@ -364,4 +364,4 @@ class WebhookSubscriptionSerializer(serializers.ModelSerializer):
         fields = [
             "id", "tenant", "url", "events", "secret", "activo", "created_at",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "tenant", "created_at"]

@@ -42,6 +42,16 @@ def alertas_activas(request):
 @permission_classes([permissions.IsAuthenticated, IsEmisor])
 def acknowledge_alert_view(request, pk):
     from ecf_api.alerts import acknowledge_alert
+    from ecf_api.permissions import _resolve_profile
+    profile = _resolve_profile(request)
+    if not profile:
+        return Response({"error": "No autenticado"}, status=status.HTTP_401_UNAUTHORIZED)
+
+    # Verificar que la alerta pertenece al tenant del usuario
+    if not profile.is_super_admin:
+        if not Alert.objects.filter(pk=pk, tenant_id=profile.tenant_id).exists():
+            return Response({"error": "Alerta no encontrada"}, status=status.HTTP_404_NOT_FOUND)
+
     if acknowledge_alert(pk):
         log_action(request, "acknowledge", "Alert", pk)
         return Response({"status": "acknowledged"})
@@ -52,8 +62,18 @@ def acknowledge_alert_view(request, pk):
 @api_view(["POST"])
 @permission_classes([permissions.IsAuthenticated])
 def run_alert_checks(request):
-    """Triggers all alert checks. Call periodically via cron."""
+    """Triggers all alert checks for the current tenant. Call periodically via cron."""
     from ecf_api.alerts import check_certificate_expiry, check_repetitive_errors
-    check_certificate_expiry()
-    check_repetitive_errors()
+    from ecf_api.permissions import _resolve_profile
+    profile = _resolve_profile(request)
+    if not profile:
+        return Response({"error": "No autenticado"}, status=status.HTTP_401_UNAUTHORIZED)
+
+    # Solo super_admin puede ejecutar checks globales; otros tenants solo los suyos
+    if profile.is_super_admin:
+        check_certificate_expiry()
+        check_repetitive_errors()
+    else:
+        check_certificate_expiry(tenant=profile.tenant_id)
+        check_repetitive_errors(tenant=profile.tenant_id)
     return Response({"status": "checks_completed"})
