@@ -99,6 +99,261 @@ def _get_tenant_queryset(request, model_class, base_qs=None):
     return qs
 
 
+def _reservar_encf(tenant: Tenant, tipo: int) -> str:
+    """Reserva el siguiente e-NCF de la SecuenciaNCF activa del tenant.
+
+    e-NCF = E + tipo(2 dígitos) + secuencia(10 dígitos) → 13 chars.
+    Lanza ValueError si no hay secuencia activa o está agotada/vencida.
+    """
+    seq = SecuenciaNCF.objects.filter(
+        tenant=tenant, tipo_documento=tipo, activa=True,
+    ).first()
+    if not seq:
+        raise ValueError(
+            f"No hay SecuenciaNCF activa para el tipo {tipo} del tenant."
+        )
+    numero = seq.reservar_siguiente_numero()
+    return f"E{tipo}{numero:010d}"
+
+
+def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
+    """Construye el modelo e-CF y su XML desde datos validados.
+
+    Retorna (xml_bytes, fecha_hora_firma).
+    data ya debe ser validated_data de un BuildECF*Serializer.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from ecf_builder import ecf31_to_xml, ecf32_to_xml, ecf33_to_xml, ecf34_to_xml
+    from ecf_builder.models import (
+        ECF31, ECF32, ECF33, ECF34,
+        Emisor, Totales, Item, ImpuestoAdicional,
+        Comprador31, Comprador32,
+        IdDoc, IdDoc33, IdDoc34,
+        InformacionReferencia,
+    )
+
+    if fecha_hora_firma is None:
+        tz_rd = timezone(timedelta(hours=-4))
+        fecha_hora_firma = datetime.now(tz_rd).strftime("%d-%m-%Y %H:%M:%S")
+
+    emisor_data = data.pop("emisor")
+    comprador_data = data.pop("comprador", None)
+    totales_data = data.pop("totales")
+    items_data = data.pop("items")
+    informacion_ref_data = data.pop("informacion_referencia", None)
+
+    emisor = Emisor(**emisor_data)
+    impuestos_adicionales = totales_data.pop("impuestos_adicionales", None) or []
+    totales = Totales(**totales_data)
+    if impuestos_adicionales:
+        totales.impuestos_adicionales = [
+            ImpuestoAdicional(**ia) for ia in impuestos_adicionales
+        ]
+    items = [Item(**item) for item in items_data]
+
+    if tipo == 31:
+        id_doc = IdDoc(
+            tipo_ecf=31,
+            encf=data["encf"],
+            tipo_ingresos=data["tipo_ingresos"],
+            tipo_pago=data["tipo_pago"],
+            fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
+        )
+        comprador = Comprador31(**comprador_data) if comprador_data else Comprador32()
+        doc_model = ECF31(
+            id_doc=id_doc, emisor=emisor, comprador=comprador,
+            totales=totales, items=items,
+            fecha_hora_firma=fecha_hora_firma,
+        )
+    elif tipo == 32:
+        id_doc = IdDoc(
+            tipo_ecf=32,
+            encf=data["encf"],
+            tipo_ingresos=data["tipo_ingresos"],
+            tipo_pago=data["tipo_pago"],
+            fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
+        )
+        comprador = Comprador32(**comprador_data) if comprador_data else Comprador32()
+        doc_model = ECF32(
+            id_doc=id_doc, emisor=emisor, comprador=comprador,
+            totales=totales, items=items,
+            fecha_hora_firma=fecha_hora_firma,
+        )
+    elif tipo == 33:
+        informacion_ref = InformacionReferencia(**informacion_ref_data)
+        comprador = Comprador32(**comprador_data) if comprador_data else None
+        id_doc = IdDoc33(
+            tipo_ecf=33,
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+        )
+        doc_model = ECF33(
+            id_doc=id_doc, emisor=emisor, totales=totales,
+            items=items, informacion_referencia=informacion_ref,
+            fecha_hora_firma=fecha_hora_firma, comprador=comprador,
+        )
+    else:
+        informacion_ref = InformacionReferencia(**informacion_ref_data)
+        comprador = Comprador32(**comprador_data) if comprador_data else None
+        id_doc = IdDoc34(
+            tipo_ecf=34,
+            encf=data["encf"],
+            indicador_nota_credito=data["indicador_nota_credito"],
+        )
+        doc_model = ECF34(
+            id_doc=id_doc, emisor=emisor, totales=totales,
+            items=items, informacion_referencia=informacion_ref,
+            fecha_hora_firma=fecha_hora_firma, comprador=comprador,
+        )
+
+    builders = {31: ecf31_to_xml, 32: ecf32_to_xml, 33: ecf33_to_xml, 34: ecf34_to_xml}
+    xml_bytes = builders[tipo](doc_model)
+    return xml_bytes, fecha_hora_firma
+
+
+def _datos_nota_credito(doc: DocumentoECF, motivo: str) -> dict:
+    """Deriva los datos de la Nota de Crédito (tipo 34) desde el XML original.
+
+    Parsea `doc.xml_unsigned` (emisor, comprador, totales, items) y arma el
+    dict que consume `_construir_xml(34, data)` con InformacionReferencia
+    apuntando al e-CF anulado (CodigoModificacion=1, motivo como razón).
+    """
+    from datetime import date
+
+    from lxml import etree
+
+    if not doc.xml_unsigned:
+        raise ValueError("El documento no tiene XML original para emitir la Nota de Crédito.")
+
+    root = etree.fromstring(bytes(doc.xml_unsigned))
+
+    def _t(el, tag):
+        if el is None:
+            return None
+        x = el.find(tag)
+        return x.text if x is not None else None
+
+    def _int(el, tag):
+        value = _t(el, tag)
+        return int(value) if value else None
+
+    emisor_el = root.find("Encabezado/Emisor")
+    emisor = {
+        "rnc_emisor": _t(emisor_el, "RNCEmisor"),
+        "razon_social_emisor": _t(emisor_el, "RazonSocialEmisor"),
+        "direccion_emisor": _t(emisor_el, "DireccionEmisor"),
+        "fecha_emision": date.today().strftime("%d-%m-%Y"),
+        "nombre_comercial": _t(emisor_el, "NombreComercial"),
+        "municipio": _t(emisor_el, "Municipio"),
+        "provincia": _t(emisor_el, "Provincia"),
+        "correo_emisor": _t(emisor_el, "CorreoEmisor"),
+    }
+
+    comprador_el = root.find("Encabezado/Comprador")
+    comprador = {
+        "rnc_comprador": _t(comprador_el, "RNCComprador"),
+        "razon_social_comprador": _t(comprador_el, "RazonSocialComprador"),
+        "direccion_comprador": _t(comprador_el, "DireccionComprador"),
+    }
+
+    items = []
+    for it in root.findall("DetallesItems/Item"):
+        items.append({
+            "numero_linea": _int(it, "NumeroLinea"),
+            "indicador_facturacion": _int(it, "IndicadorFacturacion"),
+            "nombre_item": _t(it, "NombreItem"),
+            "indicador_bien_o_servicio": _int(it, "IndicadorBienoServicio"),
+            "cantidad_item": _t(it, "CantidadItem"),
+            "precio_unitario_item": _t(it, "PrecioUnitarioItem"),
+            "monto_item": _t(it, "MontoItem"),
+            "descripcion_item": _t(it, "DescripcionItem"),
+            "unidad_medida": _int(it, "UnidadMedida"),
+        })
+
+    totales_el = root.find("Encabezado/Totales")
+    impuestos = []
+    for imp in totales_el.findall("ImpuestosAdicionales/ImpuestoAdicional"):
+        impuestos.append({
+            "tipo_impuesto": _t(imp, "TipoImpuesto"),
+            "tasa_impuesto_adicional": _t(imp, "TasaImpuestoAdicional"),
+            "monto_impuesto_selectivo_consumo_especifico": _t(
+                imp, "MontoImpuestoSelectivoConsumoEspecifico"),
+            "monto_impuesto_selectivo_consumo_advalorem": _t(
+                imp, "MontoImpuestoSelectivoConsumoAdvalorem"),
+            "otros_impuestos_adicionales": _t(imp, "OtrosImpuestosAdicionales"),
+        })
+
+    totales = {
+        "monto_total": _t(totales_el, "MontoTotal"),
+        "monto_gravado_total": _t(totales_el, "MontoGravadoTotal"),
+        "monto_exento": _t(totales_el, "MontoExento"),
+        "total_itbis": _t(totales_el, "TotalITBIS"),
+        "monto_impuesto_adicional": _t(totales_el, "MontoImpuestoAdicional"),
+        "valor_pagar": _t(totales_el, "ValorPagar"),
+    }
+    if impuestos:
+        totales["impuestos_adicionales"] = impuestos
+
+    dias = (date.today() - doc.fecha_emision).days
+    indicador_nota_credito = 1 if dias > 30 else 0
+
+    return {
+        "indicador_nota_credito": indicador_nota_credito,
+        "emisor": emisor,
+        "comprador": comprador,
+        "totales": totales,
+        "items": items,
+        "informacion_referencia": {
+            "ncf_modificado": doc.encf,
+            "fecha_ncf_modificado": doc.fecha_emision.strftime("%d-%m-%Y"),
+            "codigo_modificacion": 1,
+            "razon_modificacion": motivo,
+        },
+    }
+
+
+def _obtener_token_dgii(doc: DocumentoECF) -> str:
+    """Retorna un token DGII vigente para el tenant del documento.
+
+    Si el token cacheado expiró o no existe, lo obtiene firmando la
+    semilla con el certificado activo del tenant y lo guarda con TTL.
+    """
+    from datetime import timedelta
+
+    from django.utils import timezone as dj_timezone
+
+    tenant = doc.tenant
+    if tenant.dgii_token_vigente():
+        return tenant.dgii_token
+
+    cert = CertificadoDigital.objects.filter(
+        tenant=tenant, estado="activo",
+    ).order_by("-fecha_activacion").first()
+    if not cert:
+        raise ValueError(
+            "No hay certificado activo para obtener el token de autenticación DGII."
+        )
+
+    from ecf_dgii_client.client import get_access_token
+
+    password = cert.get_password()
+    token = get_access_token(cert.get_p12_bytes(password), password, ambiente=tenant.ambiente)
+    tenant.dgii_token = token
+    tenant.dgii_token_expira_en = dj_timezone.now() + timedelta(hours=4)
+    tenant.save(update_fields=["dgii_token", "dgii_token_expira_en", "updated_at"])
+    return token
+
+
+def _token_de(request, data: dict, doc: DocumentoECF) -> str:
+    """Token DGII: el del body si se envía; si no, auto-obtenido del motor."""
+    token = (data.get("token") or "").strip()
+    if token:
+        return token
+    return _obtener_token_dgii(doc)
+
+
+
 # ── Auth ─────────────────────────────────────────────────────────────
 
 @extend_schema(
@@ -331,6 +586,100 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                    changes={"encf": {"new": doc.encf}, "tipo_documento": {"new": doc.tipo_documento}})
 
     @extend_schema(
+        summary="Construir, persistir y asignar e-NCF",
+        description=(
+            "Construye el XML (sin firmar), reserva e-NCF de la SecuenciaNCF "
+            "del tenant si no se provee uno, y persiste el documento en BORRADOR. "
+            "Luego: POST /{id}/firmar/ → POST /{id}/enviar/ → POST /{id}/consultar-estado/."
+        ),
+        tags=["Documentos e-CF"],
+        request=None,
+    )
+    @action(detail=False, methods=["post"], url_path="build", permission_classes=[permissions.IsAuthenticated, IsEmisor])
+    def build(self, request):
+        """POST /api/documentos/build/ — construye y persiste un e-CF.
+
+        Body: {tipo, encf(opcional), ...campos del build según tipo...}.
+        Si no se envía encf, se reserva de la SecuenciaNCF del tenant.
+        """
+        from datetime import datetime
+
+        from .permissions import _resolve_profile
+
+        tipo_raw = request.data.get("tipo")
+        try:
+            tipo = int(tipo_raw)
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "Campo 'tipo' es obligatorio (31 | 32 | 33 | 34)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        BUILDERS = {
+            31: BuildECF31Serializer,
+            32: BuildECF32Serializer,
+            33: BuildECF33Serializer,
+            34: BuildECF34Serializer,
+        }
+        serializer_cls = BUILDERS.get(tipo)
+        if not serializer_cls:
+            return Response(
+                {"error": f"Tipo {tipo} no soportado. Use 31, 32, 33 o 34."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        profile = _resolve_profile(request)
+        tenant = profile.tenant if profile else None
+        if tenant is None:
+            return Response(
+                {"error": "El usuario no tiene un tenant asociado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        data = dict(request.data)
+        data.pop("tipo", None)
+
+        encf = (data.get("encf") or "").strip()
+        if not encf:
+            try:
+                encf = _reservar_encf(tenant, tipo)
+            except ValueError as e:
+                return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        data["encf"] = encf
+
+        ser = serializer_cls(data=data)
+        ser.is_valid(raise_exception=True)
+
+        try:
+            xml_bytes, fecha_hora_firma = _construir_xml(tipo, dict(ser.validated_data))
+        except Exception as e:
+            return Response(
+                {"error": f"Error al construir el e-CF: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        fecha_emision_str = ser.validated_data["emisor"]["fecha_emision"]
+        try:
+            fecha_emision = datetime.strptime(fecha_emision_str, "%d-%m-%Y").date()
+        except ValueError:
+            return Response(
+                {"error": "emisor.fecha_emision debe ser DD-MM-YYYY."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        doc = DocumentoECF.objects.create(
+            tenant=tenant,
+            tipo_documento=tipo,
+            encf=encf,
+            fecha_emision=fecha_emision,
+            xml_unsigned=xml_bytes,
+            estado=EstadoDocumento.BORRADOR,
+        )
+        log_action(request, "build", "DocumentoECF", doc.pk,
+                   changes={"encf": {"new": encf}, "tipo_documento": {"new": tipo}})
+        return Response(DocumentoECFSerializer(doc).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(
         summary="Firmar documento",
         description="Firma el documento con un certificado .p12. BORRADOR → FIRMADO.",
         tags=["Documentos e-CF"],
@@ -394,7 +743,10 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         try:
             from ecf_dgii_client.client import submit_ecf
             with dgii_rate_limit():
-                result = submit_ecf(bytes(doc.xml_signed), ser.validated_data["token"])
+                result = submit_ecf(
+                    bytes(doc.xml_signed),
+                    _token_de(request, ser.validated_data, doc),
+                )
             track_id = result.get("trackId", result.get("TrackId", ""))
             doc.marcar_enviado(track_id)
             doc.dgii_response = result
@@ -466,13 +818,24 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
 
     @extend_schema(
         summary="Anular e-CF aceptado",
-        description="Anula un e-CF previamente aceptado por la DGII. Requiere motivo. Irreversible.",
+        description=(
+            "Anula un e-CF previamente aceptado emitiendo una Nota de Crédito "
+            "Electrónica (tipo 34) que referencia al e-CF original. "
+            "Requiere motivo. Irreversible."
+        ),
         tags=["Documentos e-CF"],
         request=AnularDocumentoSerializer,
     )
     @action(detail=True, methods=["post"], url_path="anular", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def anular(self, request, pk=None):
-        """POST /api/documentos/{id}/anular/ — anula un e-CF aceptado."""
+        """POST /api/documentos/{id}/anular/ — emite NC tipo 34 y anula el e-CF.
+
+        Un e-CF ACEPTADO no se borra del servicio de anulación de rangos
+        (ese solo aplica a e-NCF no usados); se anula fiscalmente emitiendo
+        una Nota de Crédito Electrónica tipo 34 que referencia al original.
+        """
+        from datetime import date
+
         doc = self.get_object()
         ser = AnularDocumentoSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
@@ -483,15 +846,58 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if not doc.xml_unsigned:
+            return Response(
+                {"error": "El documento no tiene XML original; no se puede emitir la Nota de Crédito."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         try:
-            from ecf_dgii_client.client import anular_ecf
-            result = anular_ecf(
-                doc.encf, doc.tenant.rnc,
-                ser.validated_data["motivo"],
-                ser.validated_data["token"],
+            encf_nc = _reservar_encf(doc.tenant, 34)
+        except ValueError as e:
+            return Response(
+                {"error": f"No se pudo reservar e-NCF para la Nota de Crédito: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            from ecf_signing import sign_ecf
+            from ecf_dgii_client.client import submit_ecf
+
+            data = _datos_nota_credito(doc, ser.validated_data["motivo"])
+            data["encf"] = encf_nc
+            xml_nc, _ = _construir_xml(34, data)
+
+            cert = CertificadoDigital.objects.filter(
+                tenant=doc.tenant, estado="activo",
+            ).order_by("-fecha_activacion").first()
+            if not cert:
+                raise ValueError(
+                    "No hay certificado activo para firmar la Nota de Crédito."
+                )
+            p12_bytes = cert.get_p12_bytes(cert.get_password())
+            xml_firmado = sign_ecf(xml_nc, p12_bytes, cert.get_password())
+
+            token = _token_de(request, ser.validated_data, doc)
+            with dgii_rate_limit():
+                result = submit_ecf(xml_firmado, token)
+            track_id = result.get("trackId", result.get("TrackId", ""))
+
+            nc = DocumentoECF.objects.create(
+                tenant=doc.tenant,
+                tipo_documento=34,
+                encf=encf_nc,
+                fecha_emision=date.today(),
+                xml_unsigned=xml_nc,
+                xml_signed=xml_firmado,
+                estado=EstadoDocumento.ENVIADO,
+                track_id=track_id,
+                dgii_response=result,
+                certificado=cert,
             )
             doc.marcar_anulado(motivo=ser.validated_data["motivo"], dgii_response=result)
             dispatch_webhooks(doc, "anulado")
+            dispatch_webhooks(nc, "enviado")
         except Exception as e:
             return Response(
                 {"error": f"Error al anular e-CF: {e}"},
@@ -499,8 +905,12 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             )
 
         log_action(request, "anular", "DocumentoECF", doc.pk,
-                   changes={"estado": {"new": "anulado"}, "motivo": {"new": ser.validated_data["motivo"]}})
-        return Response(DocumentoECFSerializer(doc).data)
+                   changes={"estado": {"new": "anulado"},
+                            "nota_credito_encf": {"new": encf_nc},
+                            "motivo": {"new": ser.validated_data["motivo"]}})
+        data_resp = DocumentoECFSerializer(doc).data
+        data_resp["nota_credito"] = DocumentoECFSerializer(nc).data
+        return Response(data_resp)
 
     @extend_schema(
         summary="Marcar como observado",
@@ -538,7 +948,9 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         ser.is_valid(raise_exception=True)
         try:
             from ecf_dgii_client.client import query_result_by_trackid
-            result = query_result_by_trackid(doc.track_id, ser.validated_data["token"])
+            result = query_result_by_trackid(
+                doc.track_id, _token_de(request, ser.validated_data, doc),
+            )
             dgii_estado = result.get("estado", "").lower()
             if "aceptado" in dgii_estado:
                 doc.marcar_aceptado(dgii_response=result)
@@ -598,7 +1010,10 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         try:
             from ecf_dgii_client.client import submit_rfce
             with dgii_rate_limit():
-                result = submit_rfce(bytes(doc.xml_signed), ser.validated_data["token"])
+                result = submit_rfce(
+                    bytes(doc.xml_signed),
+                    _token_de(request, ser.validated_data, doc),
+                )
             track_id = result.get("trackId", result.get("TrackId", ""))
             doc.marcar_enviado(track_id)
             doc.dgii_response = result
@@ -696,20 +1111,12 @@ class BuildXMLView(APIView):
 
     def post(self, request, tipo):
         tipo = int(tipo)
-        from ecf_builder import ecf31_to_xml, ecf32_to_xml, ecf33_to_xml, ecf34_to_xml
-        from ecf_builder.models import (
-            ECF31, ECF32, ECF33, ECF34,
-            Emisor, Totales, Item,
-            Comprador31, Comprador32,
-            IdDoc, IdDoc33, IdDoc34,
-            InformacionReferencia,
-        )
 
         BUILDERS = {
-            31: (BuildECF31Serializer, ecf31_to_xml),
-            32: (BuildECF32Serializer, ecf32_to_xml),
-            33: (BuildECF33Serializer, ecf33_to_xml),
-            34: (BuildECF34Serializer, ecf34_to_xml),
+            31: BuildECF31Serializer,
+            32: BuildECF32Serializer,
+            33: BuildECF33Serializer,
+            34: BuildECF34Serializer,
         }
 
         if tipo not in BUILDERS:
@@ -718,82 +1125,14 @@ class BuildXMLView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        serializer_cls, builder_fn = BUILDERS[tipo]
+        serializer_cls = BUILDERS[tipo]
         ser = serializer_cls(data=request.data)
         ser.is_valid(raise_exception=True)
 
-        from datetime import datetime, timedelta, timezone
-        tz_rd = timezone(timedelta(hours=-4))
-        fecha_hora_firma = datetime.now(tz_rd).strftime("%d-%m-%Y %H:%M:%S")
-
         try:
-            data = dict(ser.validated_data)
-            emisor_data = data.pop("emisor")
-            comprador_data = data.pop("comprador", None)
-            totales_data = data.pop("totales")
-            items_data = data.pop("items")
-            informacion_ref_data = data.pop("informacion_referencia", None)
-
-            emisor = Emisor(**emisor_data)
-            totales = Totales(**totales_data)
-            items = [Item(**item) for item in items_data]
-
-            if tipo == 31:
-                id_doc = IdDoc(
-                    tipo_ecf=31,
-                    encf=data["encf"],
-                    tipo_ingresos=data["tipo_ingresos"],
-                    tipo_pago=data["tipo_pago"],
-                    fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
-                )
-                comprador = Comprador31(**comprador_data) if comprador_data else Comprador32()
-                doc_model = ECF31(
-                    id_doc=id_doc, emisor=emisor, comprador=comprador,
-                    totales=totales, items=items,
-                    fecha_hora_firma=fecha_hora_firma,
-                )
-            elif tipo == 32:
-                id_doc = IdDoc(
-                    tipo_ecf=32,
-                    encf=data["encf"],
-                    tipo_ingresos=data["tipo_ingresos"],
-                    tipo_pago=data["tipo_pago"],
-                    fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
-                )
-                comprador = Comprador32(**comprador_data) if comprador_data else Comprador32()
-                doc_model = ECF32(
-                    id_doc=id_doc, emisor=emisor, comprador=comprador,
-                    totales=totales, items=items,
-                    fecha_hora_firma=fecha_hora_firma,
-                )
-            elif tipo == 33:
-                informacion_ref = InformacionReferencia(**informacion_ref_data)
-                comprador = Comprador32(**comprador_data) if comprador_data else None
-                id_doc = IdDoc33(
-                    tipo_ecf=33,
-                    encf=data["encf"],
-                    fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
-                )
-                doc_model = ECF33(
-                    id_doc=id_doc, emisor=emisor, totales=totales,
-                    items=items, informacion_referencia=informacion_ref,
-                    fecha_hora_firma=fecha_hora_firma, comprador=comprador,
-                )
-            else:
-                informacion_ref = InformacionReferencia(**informacion_ref_data)
-                comprador = Comprador32(**comprador_data) if comprador_data else None
-                id_doc = IdDoc34(
-                    tipo_ecf=34,
-                    encf=data["encf"],
-                    indicador_nota_credito=data["indicador_nota_credito"],
-                )
-                doc_model = ECF34(
-                    id_doc=id_doc, emisor=emisor, totales=totales,
-                    items=items, informacion_referencia=informacion_ref,
-                    fecha_hora_firma=fecha_hora_firma, comprador=comprador,
-                )
-
-            xml_bytes = builder_fn(doc_model)
+            xml_bytes, fecha_hora_firma = _construir_xml(
+                tipo, dict(ser.validated_data),
+            )
             return Response({
                 "tipo_ecf": tipo,
                 "xml": xml_bytes.decode("utf-8"),

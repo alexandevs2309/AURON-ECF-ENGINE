@@ -1,6 +1,7 @@
 from .client import (
     get_access_token,
     submit_ecf,
+    anular_ecf,
     query_result_by_trackid,
     query_trackids,
     query_status,
@@ -23,6 +24,7 @@ from .retry import retry_dgii
 __all__ = [
     "get_access_token",
     "submit_ecf",
+    "anular_ecf",
     "query_result_by_trackid",
     "query_trackids",
     "query_status",

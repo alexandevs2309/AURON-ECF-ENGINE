@@ -352,8 +352,12 @@ Base URL: `http://localhost:8000/api/`
 5. RFCE (facturas < $250k)
    POST /recepcionfc/api/recepcion/ecf (xml + token) → TrackId
 
-6. Anulación
-   POST /recepcion/api/anulacion (encf + rnc + motivo + token) → Resultado
+6. Anulación de rangos (e-NCF no usados)
+   POST /anulacionrangos/api/operaciones/anularrango (XML firmado + token) → {rnc, codigo, nombre, mensajes}
+
+> Un e-CF aceptado NO se anula por este servicio: se anula emitiendo una
+> Nota de Crédito Electrónica (tipo 34). El motor lo hace automáticamente
+> en `POST /api/documentos/{id}/anular/`.
 ```
 
 ---

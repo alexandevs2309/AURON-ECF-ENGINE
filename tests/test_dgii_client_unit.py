@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch, Mock
 
 from ecf_dgii_client import (
     submit_ecf,
+    anular_ecf,
     query_result_by_trackid,
     query_trackids,
     query_status,
@@ -19,6 +20,7 @@ from ecf_dgii_client.exceptions import (
     ECFSubmitError,
     ECFRejectionError,
     TrackIdQueryError,
+    TemporaryDGIIError,
 )
 
 
@@ -221,3 +223,70 @@ class TestSubmitRFCE:
 
         with pytest.raises(ECFRejectionError):
             submit_rfce(b"<RFCE/>", "test-token")
+
+
+class TestAnularECF:
+    """Tests para anular_ecf() — contrato DGII: XML firmado vía multipart."""
+
+    ANULAR_URL = "https://ecf.dgii.gov.do/testecf/anulacionrangos/api/operaciones/anularrango"
+    FIRMADO = b"<?xml version='1.0'?><AnulacionRango><Encabezado/><DetalleAnulacion/></AnulacionRango>"
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_anular_envia_multipart_al_endpoint_correcto(self, mock_post):
+        mock_post.return_value = _mock_response(200, {
+            "rnc": "101234567",
+            "codigo": 1,
+            "nombre": "Test Corp",
+            "mensajes": [],
+        })
+
+        result = anular_ecf(self.FIRMADO, "test-token")
+
+        assert result["codigo"] == 1
+        assert result["rnc"] == "101234567"
+        call_args = mock_post.call_args
+        url = call_args.args[0]
+        assert url == self.ANULAR_URL
+        assert "bearer test-token" in call_args.kwargs["headers"]["Authorization"]
+        files = call_args.kwargs["files"]
+        assert "xml" in files
+        fname, content, ctype = files["xml"]
+        assert ctype == "application/xml"
+        assert content == self.FIRMADO
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_anular_rechazo_dgii(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "rnc": "101234567",
+            "codigo": 2,
+            "nombre": "",
+            "mensajes": [{"valor": "Rango fuera de la secuencia autorizada"}],
+        })
+
+        with pytest.raises(ECFRejectionError, match="Rango fuera"):
+            anular_ecf(self.FIRMADO, "test-token")
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_anular_usa_ambiente(self, mock_post):
+        mock_post.return_value = _mock_response(200, {"codigo": 1, "mensajes": []})
+
+        anular_ecf(self.FIRMADO, "token", ambiente=3)
+
+        url = mock_post.call_args.args[0]
+        assert url == "https://ecf.dgii.gov.do/ecf/anulacionrangos/api/operaciones/anularrango"
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_anular_error_http(self, mock_post):
+        mock_post.return_value = _mock_response(500, json_data=None, content_type="text/plain")
+
+        with pytest.raises(ECFSubmitError, match="HTTP 500"):
+            anular_ecf(self.FIRMADO, "test-token")
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_anular_rate_limited(self, mock_post):
+        resp = _mock_response(429, json_data=None, content_type="text/plain")
+        resp.headers = {"content-type": "text/plain", "Retry-After": "2"}
+        mock_post.return_value = resp
+
+        with pytest.raises(TemporaryDGIIError, match="429"):
+            anular_ecf(self.FIRMADO, "test-token")

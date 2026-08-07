@@ -203,6 +203,9 @@ class Totales:
     total_isr_retencion: Optional[str] = None
     total_itbis_percepcion: Optional[str] = None
     total_isr_percepcion: Optional[str] = None
+    # Impuestos adicionales (ej. Propina Legal en restaurantes)
+    monto_impuesto_adicional: Optional[str] = None
+    impuestos_adicionales: list[ImpuestoAdicional] = field(default_factory=list)
 
 
 @dataclass
@@ -210,6 +213,20 @@ class Retencion:
     indicador_agente_retencion_o_percepcion: Optional[int] = None
     monto_itbis_retenido: Optional[str] = None
     monto_isr_retenido: Optional[str] = None
+
+
+@dataclass
+class ImpuestoAdicional:
+    """Impuesto adicional distinto de ITBIS.
+
+    Uso típico en restaurantes: Propina Legal (TipoImpuesto 001, tasa 10%).
+    Fuente: e-CF 32 v.1.0.xsd líneas 145-160 (ImpuestosAdicionales).
+    """
+    tipo_impuesto: str                          # "001" = Propina Legal
+    tasa_impuesto_adicional: str                # "10.00"
+    monto_impuesto_selectivo_consumo_especifico: Optional[str] = None
+    monto_impuesto_selectivo_consumo_advalorem: Optional[str] = None
+    otros_impuestos_adicionales: Optional[str] = None
 
 
 @dataclass

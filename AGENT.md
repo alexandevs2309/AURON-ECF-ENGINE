@@ -2,17 +2,33 @@
 
 ## Qué es este proyecto
 Motor de facturación electrónica (e-CF) para República Dominicana,
-diseñado para ser multi-tenant a futuro. Primer consumidor real: un
-sistema de punto de venta para un restaurante (D'Yiya Restaurant OS),
-pero este repositorio es independiente y no depende de ningún otro.
+multi-tenant y autónomo. Este repositorio contiene exclusivamente lo
+relevante a la DGII: construcción y validación de XML, firma digital,
+cliente HTTP de los endpoints de la DGII, modelos multi-tenant
+(tenant, certificados, secuencias, documentos) y una API REST que
+exponen todo lo anterior. Es una plataforma independiente y
+multi-tenant: cualquier sistema de facturación puede consumirla vía su
+API. No depende de ningún otro proyecto ni cliente concreto.
 
 ## Estado actual del proyecto
-**Última sesión — OpenAPI spec completa. 138 tests verdes.**
+**Última sesión — Anulación de e-CF corregida (NC tipo 34) + builder de anulación de rangos. 266 tests verdes (PostgreSQL).**
 
-- `ecf_signing/` — 4/4 tests en verde.
-- `ecf_builder/` tipos 31, 32, 33 y 34 — 15/15 tests en verde.
-- `test_integration_build_sign_validate.py` — 4/4 tests en verde (31, 32, 33, 34).
-- `ecf_dgii_client/` — cliente HTTP completo con httpx (5 endpoints).
+- `ecf_builder/` tipos 31, 32, 33, 34 — tests en verde.
+- `ecf_builder/anulacion.py` — **nuevo**: builder `build_solicitud_anulacion_xml` /
+  `solicitud_anulacion_to_xml` para el servicio DGII `anulacionrangos`
+  (Encabezado + DetalleAnulacion, ≤10 rangos, ortografía exacta DGII).
+  Raíz `AnulacionRango` marcada como NO confirmada por fuente oficial (constante
+  `ANULACION_ROOT_ELEMENT`). XML se firma con `sign_ecf(inject_fecha_hora_firma=False)`.
+- `ecf_dgii_client/` — **contrato de anulación corregido**: `anular_ecf`
+  ahora recibe `(signed_xml, token)` y envía **XML firmado vía multipart** a
+  `/anulacionrangos/api/operaciones/anularrango` (antes: JSON inválido a
+  `/recepcion/api/anulacion`). El servicio SOLO anula e-NCF no usados.
+- `ecf_api/` — acción `anular` reescrita: un e-CF **aceptado** se anula emitiendo
+  una **Nota de Crédito Electrónica (tipo 34)** que referencia al original
+  (helper `_datos_nota_credito` parsea `xml_unsigned` del documento).
+  Pipeline: reservar e-NCF 34 → construir → firmar → `submit_ecf` → persistir
+  la NC como `DocumentoECF` tipo 34 → `marcar_anulado`. Respuesta incluye
+  `nota_credito` con la NC emitida.
 - `ecf_data/` — Django models multi-tenant (6 modelos):
   - `Tenant`, `CertificadoDigital`, `SecuenciaNCF`, `DocumentoECF`
   - `DocumentoECFRecibido` — e-CFs recibidos de otros contribuyentes
@@ -47,7 +63,9 @@ pero este repositorio es independiente y no depende de ningún otro.
   - Tags: Auth, Tenants, Certificados, Secuencias NCF, Documentos e-CF,
     Receptor, Build XML, Catálogos, Export, Webhooks
   - Enum overrides: EstadoDocumento, EstadoCertificado, AmbienteDGII, TipoDocumento
-- Tests: 138 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
+- Tests: 266 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
+  - `tests/test_anulacion_builder.py` — 12 tests del builder de anulación de rangos
+  - `tests/test_anulacion_observado.py` — anulación vía NC tipo 34 + observado
   - 13 tests de webhook dispatch (unit + integración con API)
   - 39 tests Fase 8 (receptor, catálogos, export, webhooks CRUD, RFCE, batch)
   - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)

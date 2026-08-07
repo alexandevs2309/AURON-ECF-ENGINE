@@ -336,6 +336,8 @@ class WebhookCRUDTests(APITestCase):
 
 class RFCEActionTests(APITestCase):
     def setUp(self):
+        from ecf_api.idempotency import clear_all
+        clear_all()
         self.user = User.objects.create_user("u", password="p")
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)

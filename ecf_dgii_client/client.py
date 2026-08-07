@@ -24,6 +24,7 @@ from .exceptions import (
     ECFRejectionError,
     TrackIdQueryError,
     PermanentRejectionError,
+    TemporaryDGIIError,
 )
 from .retry import retry_dgii
 
@@ -33,7 +34,7 @@ PRODUCCION_BASE = "https://ecf.dgii.gov.do/ecf"
 SEED_ENDPOINT = "/autenticacion/api/autenticacion/semilla"
 VALIDATE_ENDPOINT = "/autenticacion/api/autenticacion/validarsemilla"
 RECEIVE_ECF_ENDPOINT = "/recepcion/api/facturaselectronicas"
-ANULAR_ENDPOINT = "/recepcion/api/anulacion"
+ANULAR_ENDPOINT = "/anulacionrangos/api/operaciones/anularrango"
 QUERY_RESULT_ENDPOINT = "/consultaresultado/api/consultas/estado"
 QUERY_TRACKIDS_ENDPOINT = "/consultatrackids/api/trackids/consulta"
 QUERY_STATUS_ENDPOINT = "/consultaestado/api/consultas/estado"
@@ -267,26 +268,28 @@ def submit_ecf(
 
 @retry_dgii()
 def anular_ecf(
-    encf: str,
-    rnc_emisor: str,
-    motivo: str,
+    signed_xml: bytes,
     token: str,
     *,
     ambiente: int = 1,
     timeout: float = REQUEST_TIMEOUT,
 ) -> dict:
-    """Envía una solicitud de anulación de e-CF a la DGII.
+    """Envía una Solicitud de Anulación de Rangos firmada a la DGII.
+
+    El servicio `anulacionrangos/api/operaciones/anularrango` SOLO anula
+    e-NCF no usados o e-CF que nunca fueron firmados/enviados. Un e-CF
+    aceptado se anula emitiendo una Nota de Crédito (tipo 34).
 
     Args:
-        encf: e-NCF del documento a anular.
-        rnc_emisor: RNC del emisor.
-        motivo: Motivo de la anulación.
+        signed_xml: XML de la solicitud de anulación firmado digitalmente
+            (generado con ecf_builder.anulacion.solicitud_anulacion_to_xml
+            y firmado con ecf_signing.sign_ecf(inject_fecha_hora_firma=False)).
         token: Token de autenticación.
         ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
         timeout: Timeout en segundos.
 
     Returns:
-        dict con respuesta de la DGII.
+        dict con la respuesta {rnc, codigo, nombre, mensajes}.
 
     Raises:
         ECFSubmitError: Error de red o HTTP.
@@ -296,17 +299,11 @@ def anular_ecf(
     url = f"{base_url}{ANULAR_ENDPOINT}"
     headers = {"Authorization": f"bearer {token}"}
 
-    payload = {
-        "encf": encf,
-        "rncEmisor": rnc_emisor,
-        "motivoAnulacion": motivo,
-    }
-
     try:
         resp = httpx.post(
             url,
             headers=headers,
-            json=payload,
+            files={"xml": ("anulacion_firmada.xml", signed_xml, "application/xml")},
             timeout=timeout,
             follow_redirects=True,
         )
@@ -327,8 +324,9 @@ def anular_ecf(
             status_code=429,
         )
     if resp.status_code not in (200, 201, 400):
-        raise ECFSubmitError(
-            f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}"
+        raise PermanentRejectionError(
+            f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
 
     return _parse_response(resp, ECFRejectionError)

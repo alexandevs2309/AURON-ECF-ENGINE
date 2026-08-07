@@ -211,6 +211,16 @@ def _build_totales(enc: etree._Element, t: Totales) -> None:
     _t(el, "TotalITBIS1", t.total_itbis1)
     _t(el, "TotalITBIS2", t.total_itbis2)
     _t(el, "TotalITBIS3", t.total_itbis3)
+    _t(el, "MontoImpuestoAdicional", t.monto_impuesto_adicional)
+    if t.impuestos_adicionales:
+        ia = etree.SubElement(el, "ImpuestosAdicionales")
+        for imp in t.impuestos_adicionales:
+            i = etree.SubElement(ia, "ImpuestoAdicional")
+            etree.SubElement(i, "TipoImpuesto").text = imp.tipo_impuesto
+            etree.SubElement(i, "TasaImpuestoAdicional").text = imp.tasa_impuesto_adicional
+            _t(i, "MontoImpuestoSelectivoConsumoEspecifico", imp.monto_impuesto_selectivo_consumo_especifico)
+            _t(i, "MontoImpuestoSelectivoConsumoAdvalorem", imp.monto_impuesto_selectivo_consumo_advalorem)
+            _t(i, "OtrosImpuestosAdicionales", imp.otros_impuestos_adicionales)
     etree.SubElement(el, "MontoTotal").text = t.monto_total
     _t(el, "MontoNoFacturable", t.monto_no_facturable)
     _t(el, "MontoPeriodo", t.monto_periodo)

@@ -2,6 +2,12 @@ from lxml import etree
 from .builder import build_ecf31, build_ecf32, build_ecf33, build_ecf34
 from .validator import validate
 from .models import ECF31, ECF32, ECF33, ECF34
+from .anulacion import (
+    build_solicitud_anulacion_xml,
+    solicitud_anulacion_to_xml,
+    SolicitudAnulacion,
+    RangoAnulacion,
+)
 from .exceptions import ECFBuilderError, ECFValidationError, ECFMissingFieldError
 
 
@@ -37,8 +43,15 @@ def ecf34_to_xml(doc: ECF34, *, skip_validation: bool = False) -> bytes:
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
 
 
+def solicitud_anulacion_xml(solicitud: SolicitudAnulacion) -> bytes:
+    """Construye y serializa una Solicitud de Anulación de Rangos. XML sin firmar."""
+    return solicitud_anulacion_to_xml(solicitud)
+
+
 __all__ = [
     "ecf31_to_xml", "ecf32_to_xml", "ecf33_to_xml", "ecf34_to_xml",
+    "solicitud_anulacion_xml",
     "ECF31", "ECF32", "ECF33", "ECF34",
+    "SolicitudAnulacion", "RangoAnulacion",
     "ECFBuilderError", "ECFValidationError", "ECFMissingFieldError",
 ]

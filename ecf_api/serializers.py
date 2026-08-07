@@ -187,19 +187,25 @@ class FirmarDocumentoSerializer(serializers.Serializer):
 class EnviarDocumentoSerializer(serializers.Serializer):
     """Input para la acción enviar_a_dgii."""
     token = serializers.CharField(
-        help_text="Token de autenticación de la DGII (bearer).",
+        required=False, allow_blank=True, default="",
+        help_text="Token de autenticación de la DGII (bearer). Si se omite, "
+                  "el motor lo obtiene con el certificado del tenant.",
     )
 
 
 class ConsultarEstadoSerializer(serializers.Serializer):
     """Input para consultar estado en DGII."""
-    token = serializers.CharField()
+    token = serializers.CharField(
+        required=False, allow_blank=True, default="",
+        help_text="Token de autenticación DGII (opcional, se auto-obtiene).",
+    )
 
 
 class AnularDocumentoSerializer(serializers.Serializer):
     """Input para anular un e-CF aceptado."""
     token = serializers.CharField(
-        help_text="Token de autenticación DGII.",
+        required=False, allow_blank=True, default="",
+        help_text="Token de autenticación DGII (opcional, se auto-obtiene).",
     )
     motivo = serializers.CharField(
         max_length=200,
@@ -223,11 +229,22 @@ class ItemSerializer(serializers.Serializer):
     recargo_monto = serializers.CharField(max_length=30, required=False, default=None)
 
 
+class ImpuestoAdicionalSerializer(serializers.Serializer):
+    """Impuesto adicional distinto de ITBIS (ej. Propina Legal 001)."""
+    tipo_impuesto = serializers.CharField(max_length=3)
+    tasa_impuesto_adicional = serializers.CharField(max_length=30)
+    monto_impuesto_selectivo_consumo_especifico = serializers.CharField(max_length=30, required=False, default=None)
+    monto_impuesto_selectivo_consumo_advalorem = serializers.CharField(max_length=30, required=False, default=None)
+    otros_impuestos_adicionales = serializers.CharField(max_length=30, required=False, default=None)
+
+
 class TotalesSerializer(serializers.Serializer):
     monto_total = serializers.CharField(max_length=30)
     monto_gravado_total = serializers.CharField(max_length=30, required=False, default=None)
     monto_exento = serializers.CharField(max_length=30, required=False, default=None)
     total_itbis = serializers.CharField(max_length=30, required=False, default=None)
+    monto_impuesto_adicional = serializers.CharField(max_length=30, required=False, default=None)
+    impuestos_adicionales = ImpuestoAdicionalSerializer(many=True, required=False, default=None)
     valor_pagar = serializers.CharField(max_length=30, required=False, default=None)
 
 
@@ -319,7 +336,8 @@ class BuildECF34Serializer(serializers.Serializer):
 class RFCEDocumentoSerializer(serializers.Serializer):
     """Input para la acción rfce (enviar tipo 32 como RFCE)."""
     token = serializers.CharField(
-        help_text="Token de autenticación de la DGII (bearer).",
+        required=False, allow_blank=True, default="",
+        help_text="Token de autenticación de la DGII (opcional, se auto-obtiene).",
     )
 
 

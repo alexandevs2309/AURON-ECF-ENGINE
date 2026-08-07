@@ -44,7 +44,7 @@ def _id_doc_32():
 def _emisor():
     return Emisor(
         rnc_emisor="101234567",
-        razon_social_emisor="Restaurante D'Yiya SRL",
+        razon_social_emisor="Restaurante Ejemplo SRL",
         direccion_emisor="Av. Principal No. 1, Santo Domingo",
         fecha_emision=TODAY,
     )
@@ -149,6 +149,71 @@ def test_ecf32_with_comprador_data():
     xml = ecf32_to_xml(doc)
     root = etree.fromstring(xml)
     assert root.find("Encabezado/Comprador/RNCComprador").text == "10102368413"
+
+
+def test_ecf32_with_propina_legal():
+    """Propina Legal (ImpuestoAdicional 001) debe emitirse según XSD."""
+    from ecf_builder.models import ImpuestoAdicional
+    totales = Totales(
+        monto_total="590.00",
+        monto_gravado_i1="500.00",
+        total_itbis="90.00",
+        itbis1=18,
+        monto_impuesto_adicional="50.00",
+        impuestos_adicionales=[
+            ImpuestoAdicional(
+                tipo_impuesto="001",
+                tasa_impuesto_adicional="10.00",
+                otros_impuestos_adicionales="50.00",
+            ),
+        ],
+    )
+    doc = ECF32(
+        id_doc=_id_doc_32(),
+        emisor=_emisor(),
+        comprador=Comprador32(),
+        totales=totales,
+        items=[_item()],
+        fecha_hora_firma=NOW,
+    )
+    xml = ecf32_to_xml(doc)
+    root = etree.fromstring(xml)
+    assert root.find("Encabezado/Totales/MontoImpuestoAdicional").text == "50.00"
+    imp = root.find("Encabezado/Totales/ImpuestosAdicionales/ImpuestoAdicional")
+    assert imp is not None
+    assert imp.find("TipoImpuesto").text == "001"
+    assert imp.find("TasaImpuestoAdicional").text == "10.00"
+    assert imp.find("OtrosImpuestosAdicionales").text == "50.00"
+    assert root.find("Encabezado/Totales/MontoTotal").text == "590.00"
+
+
+def test_ecf32_propina_legal_passes_xsd():
+    """Un e-CF 32 de restaurante con propina debe pasar el XSD oficial."""
+    from ecf_builder.models import ImpuestoAdicional
+    totales = Totales(
+        monto_total="590.00",
+        monto_gravado_i1="500.00",
+        total_itbis="90.00",
+        itbis1=18,
+        monto_impuesto_adicional="50.00",
+        impuestos_adicionales=[
+            ImpuestoAdicional(
+                tipo_impuesto="001",
+                tasa_impuesto_adicional="10.00",
+                otros_impuestos_adicionales="50.00",
+            ),
+        ],
+    )
+    doc = ECF32(
+        id_doc=_id_doc_32(),
+        emisor=_emisor(),
+        comprador=Comprador32(),
+        totales=totales,
+        items=[_item()],
+        fecha_hora_firma=NOW,
+    )
+    ecf32_to_xml(doc)
+
 
 
 # ---------------------------------------------------------------------------

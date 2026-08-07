@@ -137,6 +137,17 @@ class Tenant(models.Model):
         default=AmbienteDGII.PRODUCCION,
         help_text="Ambiente DGII: Testecf(1), Certecf(2), eCF(3)",
     )
+    # Caché del token de autenticación DGII (obtenido firmando la semilla).
+    # Permite que acciones como enviar/consultar-estado no requieran que el
+    # cliente pase el token: el motor lo obtiene y lo reutiliza hasta que expira.
+    dgii_token = models.TextField(
+        blank=True, default="",
+        help_text="Token de autenticación DGII (caché). Nunca exponer.",
+    )
+    dgii_token_expira_en = models.DateTimeField(
+        null=True, blank=True,
+        help_text="Fecha de expiración del token DGII cacheado.",
+    )
     activo = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -148,6 +159,11 @@ class Tenant(models.Model):
 
     def __str__(self):
         return f"{self.razon_social} ({self.rnc})"
+
+    def dgii_token_vigente(self) -> bool:
+        """True si hay un token DGII cacheado y aún no expira."""
+        return bool(self.dgii_token) and self.dgii_token_expira_en is not None \
+            and self.dgii_token_expira_en > timezone.now()
 
 
 class CertificadoDigital(models.Model):

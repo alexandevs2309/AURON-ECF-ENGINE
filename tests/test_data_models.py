@@ -38,7 +38,7 @@ def tenant(db):
     return Tenant.objects.create(
         rnc="101234567",
         razon_social="Restaurante Test SRL",
-        nombre_comercial="D'Yiya",
+        nombre_comercial="Ejemplo SRL",
         ambiente=AmbienteDGII.PRODUCCION,
     )
 

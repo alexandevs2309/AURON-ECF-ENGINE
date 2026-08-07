@@ -1,13 +1,13 @@
 """
-Tests para las funcionalidades de Anulación (DGII void) y Observado (DGII observed).
+Tests para las funcionalidades de Anulación (NC tipo 34) y Observado (DGII observed).
 
 Cubre:
 - Transiciones de modelo: marcar_observado, marcar_anulado
 - Validaciones de estado y motivo
-- Endpoints API: anular, observar
+- Endpoints API: anular (emite NC tipo 34), observar
 - Irreversibilidad de la anulación
 """
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -16,12 +16,45 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from ecf_data.models import (
+    CertificadoDigital,
     DocumentoECF,
     EstadoDocumento,
     RolChoices,
+    SecuenciaNCF,
     Tenant,
     UserProfile,
+    encrypt_bytes,
+    encrypt_text,
 )
+
+from tests.test_api import _create_test_p12_bytes
+
+
+def _build_32_unsigned() -> bytes:
+    """Construye el XML unsigned de un e-CF tipo 32 mínimo válido."""
+    from ecf_builder import ecf32_to_xml
+    from ecf_builder.models import (
+        Comprador32, ECF32, Emisor, IdDoc, Item, Totales,
+    )
+    doc = ECF32(
+        id_doc=IdDoc(tipo_ecf=32, encf="E320000000003", tipo_ingresos="01", tipo_pago=1),
+        emisor=Emisor(
+            rnc_emisor="10100000003", razon_social_emisor="Test",
+            direccion_emisor="Calle 1", fecha_emision="11-07-2026",
+        ),
+        comprador=Comprador32(),
+        totales=Totales(
+            monto_total="590.00", monto_gravado_i1="500.00",
+            total_itbis="90.00", itbis1=18,
+        ),
+        items=[Item(
+            numero_linea=1, indicador_facturacion=1, nombre_item="Item",
+            indicador_bien_o_servicio=1, cantidad_item="1",
+            precio_unitario_item="500.00", monto_item="500.00",
+        )],
+        fecha_hora_firma="11-07-2026 12:00:00",
+    )
+    return ecf32_to_xml(doc)
 
 
 class MarcarObservadoTests(APITestCase):
@@ -181,13 +214,29 @@ class AnularAPITests(APITestCase):
         self.tenant = Tenant.objects.create(rnc="10100000003", razon_social="Test")
         UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
         self.doc = DocumentoECF.objects.create(
-            tenant=self.tenant, tipo_documento=32, encf="B0100000003",
+            tenant=self.tenant, tipo_documento=32, encf="E320000000003",
             estado=EstadoDocumento.ACEPTADO, fecha_emision=date.today(),
+            xml_unsigned=_build_32_unsigned(),
+        )
+        SecuenciaNCF.objects.create(
+            tenant=self.tenant, tipo_documento=34,
+            rango_inicio=1, rango_fin=1000, proximo_numero=1,
+            fecha_vencimiento=date.today() + timedelta(days=365), activa=True,
+        )
+        p12_data, key, cert = _create_test_p12_bytes()
+        CertificadoDigital.objects.create(
+            tenant=self.tenant,
+            certificado_cifrado=encrypt_bytes(p12_data),
+            password_cifrado=encrypt_text("pass123"),
+            emisor_cn="Test Corp",
+            estado="activo",
+            fecha_activacion=cert.not_valid_before_utc,
+            fecha_vencimiento=cert.not_valid_after_utc,
         )
 
-    def test_anular_success(self):
-        with patch("ecf_dgii_client.client.anular_ecf") as mock_anular:
-            mock_anular.return_value = {"codigo": 1, "mensaje": "Anulado"}
+    def test_anular_emite_nota_credito_y_anula(self):
+        with patch("ecf_dgii_client.client.submit_ecf") as mock_submit:
+            mock_submit.return_value = {"trackId": "TRK-NC", "codigo": 1}
             resp = self.client.post(
                 f"/api/documentos/{self.doc.pk}/anular/",
                 data={"token": "fake-token", "motivo": "Error en factura"},
@@ -197,7 +246,35 @@ class AnularAPITests(APITestCase):
         self.doc.refresh_from_db()
         self.assertEqual(self.doc.estado, EstadoDocumento.ANULADO)
         self.assertIsNotNone(self.doc.anulado_en)
-        mock_anular.assert_called_once()
+        mock_submit.assert_called_once()
+
+        nc = DocumentoECF.objects.get(tipo_documento=34)
+        self.assertEqual(nc.estado, EstadoDocumento.ENVIADO)
+        self.assertEqual(nc.track_id, "TRK-NC")
+        self.assertNotEqual(nc.encf, self.doc.encf)
+        self.assertIn("nota_credito", resp.data)
+        self.assertEqual(resp.data["nota_credito"]["encf"], nc.encf)
+
+    def test_nota_credito_referencia_al_original(self):
+        from lxml import etree
+
+        with patch("ecf_dgii_client.client.submit_ecf") as mock_submit:
+            mock_submit.return_value = {"trackId": "TRK-NC", "codigo": 1}
+            resp = self.client.post(
+                f"/api/documentos/{self.doc.pk}/anular/",
+                data={"token": "fake-token", "motivo": "Error en factura"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        nc = DocumentoECF.objects.get(tipo_documento=34)
+        root = etree.fromstring(nc.xml_unsigned)
+        ref = root.find("InformacionReferencia")
+        self.assertEqual(ref.find("NCFModificado").text, "E320000000003")
+        self.assertEqual(ref.find("CodigoModificacion").text, "1")
+        self.assertEqual(ref.find("RazonModificacion").text, "Error en factura")
+        self.assertEqual(
+            root.find("Encabezado/IdDoc/IndicadorNotaCredito").text, "0",
+        )
 
     def test_anular_wrong_estado(self):
         self.doc.estado = EstadoDocumento.ENVIADO
@@ -219,8 +296,8 @@ class AnularAPITests(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_anular_dgii_error(self):
-        with patch("ecf_dgii_client.client.anular_ecf") as mock_anular:
-            mock_anular.side_effect = Exception("DGII rechazó la anulación")
+        with patch("ecf_dgii_client.client.submit_ecf") as mock_submit:
+            mock_submit.side_effect = Exception("DGII rechazó la Nota de Crédito")
             resp = self.client.post(
                 f"/api/documentos/{self.doc.pk}/anular/",
                 data={"token": "fake-token", "motivo": "Error"},
@@ -230,6 +307,17 @@ class AnularAPITests(APITestCase):
         self.assertIn("error", resp.data)
         self.doc.refresh_from_db()
         self.assertEqual(self.doc.estado, EstadoDocumento.ACEPTADO)
+        self.assertFalse(DocumentoECF.objects.filter(tipo_documento=34).exists())
+
+    def test_anular_sin_secuencia_34(self):
+        SecuenciaNCF.objects.filter(tenant=self.tenant, tipo_documento=34).delete()
+        resp = self.client.post(
+            f"/api/documentos/{self.doc.pk}/anular/",
+            data={"token": "fake-token", "motivo": "Error"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Nota de Crédito", resp.data["error"])
 
     def test_anular_from_borrador(self):
         self.doc.estado = EstadoDocumento.BORRADOR

@@ -101,7 +101,7 @@ Responsabilidad: Comunicación HTTP con los servicios de la DGII.
 | `_fetch_seed` | `/autenticacion/api/autenticacion/semilla` | GET |
 | `_validate_seed` | `/autenticacion/api/autenticacion/validarsemilla` | POST |
 | `submit_ecf` | `/recepcion/api/facturaselectronicas` | POST |
-| `anular_ecf` | `/recepcion/api/anulacion` | POST |
+| `anular_ecf` | `/anulacionrangos/api/operaciones/anularrango` | POST (XML firmado multipart) |
 | `query_result_by_trackid` | `/consultaresultado/api/consultas/estado` | GET |
 | `query_trackids` | `/consultatrackids/api/trackids/consulta` | GET |
 | `query_status` | `/consultaestado/api/consultas/estado` | GET |
