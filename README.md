@@ -254,6 +254,16 @@ restablecer la conexión; reemplazo de comprobantes no electrónicos ≤30 días
 | Método | Endpoint | Descripción |
 |--------|----------|-------------|
 | POST | `/recibir/` | Recibir e-CF de otro contribuyente |
+| POST | `/recibir/{id}/acuse/` | **Acuse de Recibo (ARECF)**: construye, firma y envía al emisor la constancia de recepción |
+
+El ARECF confirma al emisor la recepción de su e-CF (Estado 0) o su no recepción
+(Estado 1 con motivo: 1 Error de especificación, 2 Error de Firma Digital,
+3 Envío duplicado, 4 RNC Comprador no corresponde). Se firma con el .p12 del
+tenant receptor. Body: `estado` ("0"/"1"), `motivo_no_recibido` (obligatorio si
+estado="1"), `url_receptor` (URL del emisor; en testecf usa el servicio
+Emisor-Receptor si se omite) y `enviar` (bool; con `enviar=false` solo genera
+el XML firmado y responde `acuse_xml_b64`). Estado del acuse se persiste en el
+e-CF recibido (`acuse_estado`).
 
 ### Export
 

@@ -11,8 +11,35 @@ multi-tenant: cualquier sistema de facturación puede consumirla vía su
 API. No depende de ningún otro proyecto ni cliente concreto.
 
 ## Estado actual del proyecto
-**Última sesión — Flujo de contingencia DGII completo (entrada/salida/reenvío/RI con leyenda) + anulación ANECF confirmada contra XSD oficial + Representación Impresa (PDF). 301 tests verdes (PostgreSQL).**
+**Última sesión — Flujo de contingencia DGII completo + Acuse de Recibo (ARECF) implementado. 327 tests verdes (PostgreSQL).**
 
+- **Acuse de Recibo (ARECF)**: el receptor responde al emisor confirmando la
+  recepción de su e-CF (formato DGII "Formato Acuse de Recibo v1.0").
+  - `ecf_builder/acuse.py` — **nuevo**: builder `build_acuse_xml` / `acuse_to_xml`.
+    Raíz **`ARECF`**, `<DetalleAcusedeRecibo>` con `Version`="1.0",
+    `RNCEmisor`, `RNCComprador` (el receptor), `eNCF` (13 chars),
+    `Estado` (0=recibido, 1=no recibido), `CodigoMotivoNoRecibido`
+    (condicional a Estado=1: 1 Error de especificación, 2 Error de Firma
+    Digital, 3 Envío duplicado, 4 RNC Comprador no corresponde) y
+    `FechaHoraAcuseRecibo` (dd-MM-AAAA HH:mm:ss). Exportado como
+    `ecf_builder.acuse_recibo_xml`. Se firma con
+    `sign_ecf(inject_fecha_hora_firma=False)`.
+  - `ecf_dgii_client/client.py::submit_arecf` — **nuevo**: envía el ARECF
+    firmado al emisor. En testecf usa el servicio **Emisor-Receptor** de la
+    DGII (`/testecf/emisorreceptor/fe/recepcion/api/ecf`); en certificación/
+    producción requiere `url_receptor` (URL de recepción del emisor, del
+    Directorio DGII) porque fuera de testecf no hay endpoint simulado.
+  - `ecf_data/models.py::DocumentoECFRecibido` — nuevos campos `acuse_estado`
+    (pendiente/enviado/error), `acuse_xml`, `acuse_enviado_en`, `acuse_respuesta`
+    + métodos `marcar_acuse_enviado` / `marcar_acuse_error`.
+    Migración `0009`.
+  - Endpoint **`POST /api/recibir/{id}/acuse/`** — `EnviarAcuseView`
+    (`ecf_api/views.py`): construye el ARECF con el RNC del tenant receptor
+    y el certificado .p12 activo, lo firma y lo envía al emisor. Body:
+    `estado` ("0"/"1"), `motivo_no_recibido` (obligatorio si estado="1"),
+    `url_receptor` (opcional), `enviar` (bool, default true; si false solo
+    genera+firma y devuelve `acuse_xml_b64`). Estado del acuse queda
+    persistido en el e-CF recibido.
 - **Contingencia FE (Instructivo DGII implementado)**: `ecf_data/models.py::RegistroContingencia` —
   declaración de entrada/salida de contingencia por tenant (modalidad Total/Parcial, motivo
   falta_conectividad/imposibilidad_emitir, único activo a la vez por constraint único). API en
@@ -94,7 +121,7 @@ API. No depende de ningún otro proyecto ni cliente concreto.
   - Tags: Auth, Tenants, Certificados, Secuencias NCF, Documentos e-CF,
     Receptor, Build XML, Catálogos, Export, Webhooks
   - Enum overrides: EstadoDocumento, EstadoCertificado, AmbienteDGII, TipoDocumento
-- Tests: 301 passed, 1 skipped (en PostgreSQL via Docker).
+- Tests: 327 passed, 1 skipped (en PostgreSQL via Docker).
   - `tests/test_anulacion_builder.py` — 15 tests del builder de anulación de rangos
     (incl. validación contra el XSD oficial `ANECF v.1.0`)
   - `tests/test_anulacion_observado.py` — anulación vía NC tipo 34 + observado
