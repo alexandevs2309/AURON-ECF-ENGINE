@@ -1354,6 +1354,53 @@ class ExportDocumentoView(APIView):
 
 
 @extend_schema(
+    summary="Representación Impresa (PDF)",
+    description=(
+        "Descarga la Representación Impresa de un e-CF en PDF, generada desde "
+        "el XML del documento (tipos 31/32/33/34). Incluye emisor, comprador, "
+        "detalle de bienes/servicios, totales (gravado, exento, ITBIS, impuestos "
+        "adicionales como Propina Legal) y referencia al original para ND/NC."
+    ),
+    tags=["Export"],
+    responses={200: {"description": "PDF de la Representación Impresa"}},
+)
+class RepresentacionImpresaView(APIView):
+    """GET /api/export/{id}/representacion/ — descarga la RI del documento en PDF."""
+    permission_classes = [permissions.IsAuthenticated, IsLector]
+
+    def get(self, request, pk):
+        from .permissions import _resolve_profile
+        profile = _resolve_profile(request)
+        if not profile:
+            return Response({"error": "No autenticado"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        qs = DocumentoECF.objects.all()
+        if not profile.is_super_admin:
+            qs = qs.filter(tenant_id=profile.tenant_id)
+        doc = qs.filter(pk=pk).first()
+        if doc is None:
+            from django.http import Http404
+            raise Http404
+
+        try:
+            from .representacion import generar_representacion_impresa
+            pdf_bytes = generar_representacion_impresa(doc)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except Exception:
+            logger.exception("Error generando la Representación Impresa de %s", doc.encf)
+            return Response(
+                {"error": "No se pudo generar la Representación Impresa."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        from django.http import HttpResponse
+        resp = HttpResponse(pdf_bytes, content_type="application/pdf")
+        resp["Content-Disposition"] = f'attachment; filename="{doc.encf}_RI.pdf"'
+        return resp
+
+
+@extend_schema(
     summary="Historial de documentos",
     description=(
         "Retorna el historial completo de documentos e-CF de un tenant como JSON.\n\n"

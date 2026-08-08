@@ -61,6 +61,7 @@ urlpatterns = [
 
     # Export
     path("export/<int:pk>/", views.ExportDocumentoView.as_view(), name="export_documento"),
+    path("export/<int:pk>/representacion/", views.RepresentacionImpresaView.as_view(), name="export_representacion"),
     path("export/historial/<int:tenant_id>/", views.ExportHistorialView.as_view(), name="export_historial"),
 
     # Reenvío inteligente

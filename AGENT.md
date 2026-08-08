@@ -11,14 +11,18 @@ multi-tenant: cualquier sistema de facturación puede consumirla vía su
 API. No depende de ningún otro proyecto ni cliente concreto.
 
 ## Estado actual del proyecto
-**Última sesión — Anulación de e-CF corregida (NC tipo 34) + builder de anulación de rangos. 266 tests verdes (PostgreSQL).**
+**Última sesión — Anulación de e-CF corregida (NC tipo 34) + builder ANECF confirmado contra XSD oficial + Representación Impresa (PDF). 278 tests verdes (PostgreSQL).**
 
 - `ecf_builder/` tipos 31, 32, 33, 34 — tests en verde.
 - `ecf_builder/anulacion.py` — **nuevo**: builder `build_solicitud_anulacion_xml` /
   `solicitud_anulacion_to_xml` para el servicio DGII `anulacionrangos`
   (Encabezado + DetalleAnulacion, ≤10 rangos, ortografía exacta DGII).
-  Raíz `AnulacionRango` marcada como NO confirmada por fuente oficial (constante
-  `ANULACION_ROOT_ELEMENT`). XML se firma con `sign_ecf(inject_fecha_hora_firma=False)`.
+  Raíz **`ANECF`** (constante `ANULACION_ROOT_ELEMENT`) y `Version` **"1.0"**
+  **confirmadas por el XSD oficial "ANECF v.1.0"** descargado de la página de
+  documentación e-CF de la DGII (guardado en `xsd/ANECF v.1.0.xsd`). Incluye el
+  wrapper `<Secuencias>` (requerido por el XSD) alrededor de desde/hasta. XML se
+  firma con `sign_ecf(inject_fecha_hora_firma=False)` (cae en el `<xs:any>`
+  final del XSD). Validación XSD en `ecf_builder/validator.py::validate_anulacion`.
 - `ecf_dgii_client/` — **contrato de anulación corregido**: `anular_ecf`
   ahora recibe `(signed_xml, token)` y envía **XML firmado vía multipart** a
   `/anulacionrangos/api/operaciones/anularrango` (antes: JSON inválido a
@@ -29,6 +33,14 @@ API. No depende de ningún otro proyecto ni cliente concreto.
   Pipeline: reservar e-NCF 34 → construir → firmar → `submit_ecf` → persistir
   la NC como `DocumentoECF` tipo 34 → `marcar_anulado`. Respuesta incluye
   `nota_credito` con la NC emitida.
+- **Representación Impresa**: `ecf_api/representacion.py` — genera el PDF del
+  comprobante físico desde `doc.xml_unsigned` (SIEMPRE consistente con lo enviado
+  a DGII, tipos 31/32/33/34). Incluye cabecera del emisor, datos del comprobante
+  (e-NCF, fechas, estado, Track ID), comprador, detalle de bienes/servicios,
+  totales (gravado, exento, ITBIS, Propina Legal como impuesto adicional) y
+  referencia al original para ND/NC. Endpoint:
+  `GET /api/export/{id}/representacion/` (PDF descargable, permisos IsLector).
+  Usa reportlab (ya en requirements). No requiere internet (local-first).
 - `ecf_data/` — Django models multi-tenant (6 modelos):
   - `Tenant`, `CertificadoDigital`, `SecuenciaNCF`, `DocumentoECF`
   - `DocumentoECFRecibido` — e-CFs recibidos de otros contribuyentes
@@ -63,13 +75,16 @@ API. No depende de ningún otro proyecto ni cliente concreto.
   - Tags: Auth, Tenants, Certificados, Secuencias NCF, Documentos e-CF,
     Receptor, Build XML, Catálogos, Export, Webhooks
   - Enum overrides: EstadoDocumento, EstadoCertificado, AmbienteDGII, TipoDocumento
-- Tests: 266 passed, 1 skipped, 1 xfailed (en PostgreSQL via Docker).
-  - `tests/test_anulacion_builder.py` — 12 tests del builder de anulación de rangos
+- Tests: 278 passed, 1 skipped (en PostgreSQL via Docker).
+  - `tests/test_anulacion_builder.py` — 15 tests del builder de anulación de rangos
+    (incl. validación contra el XSD oficial `ANECF v.1.0`)
   - `tests/test_anulacion_observado.py` — anulación vía NC tipo 34 + observado
+  - `tests/test_representacion.py` — 9 tests de la Representación Impresa (PDF)
+    y del endpoint `/api/export/{id}/representacion/`
   - 13 tests de webhook dispatch (unit + integración con API)
   - 39 tests Fase 8 (receptor, catálogos, export, webhooks CRUD, RFCE, batch)
   - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)
-  - 1 xfailed: `test_full_auth_flow_with_test_cert` (certificado rechazado por DGII)
+  - 2 deselected: tests de integración con DGII real (`-m "not integration"`)
 - PostgreSQL 16 via Docker Compose (`docker-compose.yml` incluido).
 - Auto-detection: `settings.py` detecta PG automáticamente, fallback a SQLite.
 
@@ -172,14 +187,15 @@ RNC emisor + eNCF. No es una variación fabricada.
   responsabilidad única. No se necesitó subdividir más para Fase 1.
 
 - **`_relax_signature_slot()` en validator.py**: los XSD de la DGII
-  incluyen `<xs:any minOccurs="1"/>` al final del elemento `ECF` — es
-  el slot donde va `<Signature>`. El builder genera XML sin firmar, así
-  que `_relax_signature_slot()` relaja esa restricción a
-  `minOccurs="0"` en memoria antes de validar. Esto permite que el
-  builder funcione independientemente del módulo de firma. **Verificado**:
-  el XML firmado (resultado de build→sign) pasa la validación XSD
-  original SIN relajación, porque `<Signature>` satisface el
-  `<xs:any minOccurs="1"/>`.
+  incluyen `<xs:any minOccurs="1"/>` al final del elemento raíz (`ECF`,
+  `ANECF`, ...) — es el slot donde va `<Signature>`. El builder genera
+  XML sin firmar, así que `_relax_signature_slot()` relaja esa
+  restricción a `minOccurs="0"` en memoria antes de validar. Relaja el
+  `<xs:any>` de cualquier elemento declarado como hijo directo del
+  `<xs:schema>` (cubre e-CF 31-34 y ANECF). Esto permite que el builder
+  funcione independientemente del módulo de firma. **Verificado**: el
+  XML firmado (resultado de build→sign) pasa la validación XSD original
+  SIN relajación, porque `<Signature>` satisface el `<xs:any/>`.
 
 - **`ecf_dgii_client/` módulo standalone**: separado de `ecf_signing` y
   `ecf_builder`, mismo patrón de responsabilidad única. Usa `httpx` para

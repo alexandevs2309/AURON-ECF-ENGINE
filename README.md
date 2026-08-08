@@ -245,6 +245,7 @@ Base URL: `http://localhost:8000/api/`
 | Método | Endpoint | Descripción |
 |--------|----------|-------------|
 | GET | `/export/{id}/` | Descargar XML de un documento |
+| GET | `/export/{id}/representacion/` | **Representación Impresa** del e-CF en PDF |
 | GET | `/export/historial/{tenant_id}/` | Historial de documentos como JSON |
 
 ### Reportes
@@ -354,6 +355,10 @@ Base URL: `http://localhost:8000/api/`
 
 6. Anulación de rangos (e-NCF no usados)
    POST /anulacionrangos/api/operaciones/anularrango (XML firmado + token) → {rnc, codigo, nombre, mensajes}
+
+   El XML de anulación cumple el XSD oficial `ANECF v.1.0` (raíz `<ANECF>`,
+   disponible en `xsd/ANECF v.1.0.xsd`); el motor lo construye en
+   `ecf_builder/anulacion.py` y lo valida con `validate_anulacion`.
 
 > Un e-CF aceptado NO se anula por este servicio: se anula emitiendo una
 > Nota de Crédito Electrónica (tipo 34). El motor lo hace automáticamente
