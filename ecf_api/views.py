@@ -29,6 +29,7 @@ from ecf_data.models import (
     DocumentoECF,
     DocumentoECFRecibido,
     EstadoDocumento,
+    RegistroContingencia,
     SecuenciaNCF,
     Tenant,
     WebhookSubscription,
@@ -49,6 +50,7 @@ from .permissions import (
     IsSuperAdminOrTenantAdmin,
     TenantObjectPermission,
     TenantViewPermission,
+    _resolve_profile,
 )
 from .webhooks import dispatch_webhooks
 
@@ -65,10 +67,13 @@ from .serializers import (
     DocumentoECFDetailSerializer,
     DocumentoECFSerializer,
     EnviarDocumentoSerializer,
+    EnviarAcuseSerializer,
+    EntradaContingenciaSerializer,
     FirmarDocumentoSerializer,
     RecibirECFSerializer,
     ReservarNumeroSerializer,
     RFCEDocumentoSerializer,
+    SalidaContingenciaSerializer,
     SecuenciaNCFSerializer,
     TenantSerializer,
     UserSerializer,
@@ -85,18 +90,42 @@ def _get_tenant_queryset(request, model_class, base_qs=None):
 
     super_admin: puede ver todo (filtra por ?tenant=X si se provee).
     Otros roles: solo ven su propio tenant.
+
+    Usa _resolve_profile() (no request.user_profile directo): el middleware
+    corre antes de que DRF autentique al usuario, así que el perfil solo se
+    rellena vía fallback cuando un permiso lo resuelve.
     """
     qs = base_qs or model_class.objects.all()
-    if hasattr(request, "user_profile") and request.user_profile is not None:
-        if request.user_profile.is_super_admin:
+    profile = _resolve_profile(request)
+    if profile is not None:
+        if profile.is_super_admin:
             tenant_id = request.query_params.get("tenant")
             if tenant_id:
-                qs = qs.filter(tenant_id=tenant_id)
+                qs = qs.filter(pk=tenant_id) if model_class is Tenant else qs.filter(tenant_id=tenant_id)
         else:
-            qs = qs.filter(tenant_id=request.user_profile.tenant_id)
+            if model_class is Tenant:
+                qs = qs.filter(pk=profile.tenant_id)
+            else:
+                qs = qs.filter(tenant_id=profile.tenant_id)
     else:
         qs = qs.none()
     return qs
+
+
+def _contingencia_serialize(registro: RegistroContingencia) -> dict:
+    """Serializa un RegistroContingencia para la API (sin exponer FK completo)."""
+    return {
+        "id": registro.pk,
+        "tenant": registro.tenant_id,
+        "modalidad": registro.modalidad,
+        "modalidad_display": registro.get_modalidad_display(),
+        "motivo": registro.motivo,
+        "motivo_display": registro.get_motivo_display(),
+        "descripcion": registro.descripcion,
+        "entrada_en": registro.entrada_en.isoformat(),
+        "salida_en": registro.salida_en.isoformat() if registro.salida_en else None,
+        "activa": registro.esta_activa,
+    }
 
 
 def _reservar_encf(tenant: Tenant, tipo: int) -> str:
@@ -159,6 +188,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             tipo_ingresos=data["tipo_ingresos"],
             tipo_pago=data["tipo_pago"],
             fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
         )
         comprador = Comprador31(**comprador_data) if comprador_data else Comprador32()
         doc_model = ECF31(
@@ -173,6 +203,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             tipo_ingresos=data["tipo_ingresos"],
             tipo_pago=data["tipo_pago"],
             fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
         )
         comprador = Comprador32(**comprador_data) if comprador_data else Comprador32()
         doc_model = ECF32(
@@ -187,6 +218,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             tipo_ecf=33,
             encf=data["encf"],
             fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
         )
         doc_model = ECF33(
             id_doc=id_doc, emisor=emisor, totales=totales,
@@ -200,6 +232,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             tipo_ecf=34,
             encf=data["encf"],
             indicador_nota_credito=data["indicador_nota_credito"],
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
         )
         doc_model = ECF34(
             id_doc=id_doc, emisor=emisor, totales=totales,
@@ -435,6 +468,118 @@ class TenantViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         log_action(self.request, "delete", "Tenant", instance.pk)
         instance.delete()
+
+    # ── Contingencia (Instructivo Contingencia FE, DGII) ─────────────
+
+    @extend_schema(
+        summary="Estado actual de contingencia",
+        description=(
+            "Devuelve el registro de contingencia activo del tenant (si existe).\n\n"
+            "Cuando hay una contingencia activa, el motor fuerza IndicadorEnvioDiferido=1 "
+            "en los e-CF construidos (flujo offline hasta reestablecer conexión)."
+        ),
+        tags=["Contingencia"],
+        responses={200: "Registro de contingencia activo o null"},
+    )
+    @action(detail=True, methods=["get"], url_path="contingencia-activa",
+            permission_classes=[permissions.IsAuthenticated])
+    def contingencia_activa(self, request, pk=None):
+        """GET /api/tenants/{id}/contingencia-activa/ — registro activo o null."""
+        tenant = self.get_object()
+        activo = tenant.contingencias.filter(salida_en__isnull=True).first()
+        if not activo:
+            return Response({"en_contingencia": False, "registro": None})
+        return Response({"en_contingencia": True, "registro": _contingencia_serialize(activo)})
+
+    @extend_schema(
+        summary="Histórico de contingencias",
+        description="Lista todas las contingencias declaradas por el tenant (entradas y salidas).",
+        tags=["Contingencia"],
+    )
+    @action(detail=True, methods=["get"], url_path="contingencia-historico",
+            permission_classes=[permissions.IsAuthenticated])
+    def contingencia_historico(self, request, pk=None):
+        """GET /api/tenants/{id}/contingencia-historico/ — histórico completo."""
+        tenant = self.get_object()
+        registros = tenant.contingencias.all()
+        return Response({
+            "tenant": tenant.pk,
+            "contingencias": [_contingencia_serialize(r) for r in registros],
+        })
+
+    @extend_schema(
+        summary="Declarar entrada en contingencia",
+        description=(
+            "Declara la entrada del tenant en estado de contingencia (Total o Parcial), "
+            "según el Instructivo Contingencia FE de la DGII. Requiere descripción del motivo.\n\n"
+            "Mientras la contingencia esté activa, los e-CF construidos se generan con "
+            "IndicadorEnvioDiferido=1 y quedan disponibles para reenvío al salir."
+        ),
+        tags=["Contingencia"],
+        request=EntradaContingenciaSerializer,
+    )
+    @action(detail=True, methods=["post"], url_path="contingencia-entrada",
+            permission_classes=[permissions.IsAuthenticated, IsSuperAdminOrTenantAdmin])
+    def contingencia_entrada(self, request, pk=None):
+        """POST /api/tenants/{id}/contingencia-entrada/ — inicia contingencia."""
+        tenant = self.get_object()
+        ser = EntradaContingenciaSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+
+        if tenant.contingencias.filter(salida_en__isnull=True).exists():
+            return Response(
+                {"error": "El tenant ya tiene una contingencia activa. Declare la salida antes de iniciar otra."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        registro = RegistroContingencia.objects.create(
+            tenant=tenant,
+            modalidad=ser.validated_data["modalidad"],
+            motivo=ser.validated_data["motivo"],
+            descripcion=ser.validated_data.get("descripcion", ""),
+        )
+        log_action(request, "contingencia_entrada", "RegistroContingencia", registro.pk,
+                   changes={"modalidad": {"new": registro.modalidad},
+                            "motivo": {"new": registro.motivo}})
+        return Response(_contingencia_serialize(registro), status=status.HTTP_201_CREATED)
+
+    @extend_schema(
+        summary="Declarar salida de contingencia",
+        description=(
+            "Cierra la contingencia activa del tenant. Una vez subsanada la causa, "
+            "los e-CF emitidos en contingencia deben enviarse a la DGII en un plazo "
+            "máximo de 72 horas (falta de conectividad) o 30 días (reemplazo de "
+            "comprobantes no electrónicos)."
+        ),
+        tags=["Contingencia"],
+        request=SalidaContingenciaSerializer,
+    )
+    @action(detail=True, methods=["post"], url_path="contingencia-salida",
+            permission_classes=[permissions.IsAuthenticated, IsSuperAdminOrTenantAdmin])
+    def contingencia_salida(self, request, pk=None):
+        """POST /api/tenants/{id}/contingencia-salida/ — finaliza contingencia."""
+        tenant = self.get_object()
+        ser = SalidaContingenciaSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+
+        activo = tenant.contingencias.filter(salida_en__isnull=True).first()
+        if not activo:
+            return Response(
+                {"error": "El tenant no tiene una contingencia activa."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        activo.cerrar(ser.validated_data.get("descripcion", ""))
+        log_action(request, "contingencia_salida", "RegistroContingencia", activo.pk)
+
+        pendientes = DocumentoECF.objects.filter(
+            tenant=tenant, estado=EstadoDocumento.EN_CONTINGENCIA,
+        )
+        return Response({
+            "registro": _contingencia_serialize(activo),
+            "pendientes_reenvio": pendientes.count(),
+            "nota": "Envía los e-CF en contingencia con POST /api/documentos/batch-enviar/ dentro del plazo DGII.",
+        })
 
 
 # ── CertificadoDigital ──────────────────────────────────────────────
@@ -1049,7 +1194,10 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         token = ser.validated_data["token"]
 
         # Filtrar por tenant del usuario
-        docs = self.get_queryset().filter(pk__in=doc_ids, estado=EstadoDocumento.FIRMADO)
+        docs = self.get_queryset().filter(
+            pk__in=doc_ids,
+            estado__in=[EstadoDocumento.FIRMADO, EstadoDocumento.EN_CONTINGENCIA],
+        )
         task_id = str(uuid.uuid4())
 
         # Store initial task state (in production use Redis/DB)
@@ -1129,14 +1277,25 @@ class BuildXMLView(APIView):
         ser = serializer_cls(data=request.data)
         ser.is_valid(raise_exception=True)
 
+        data = dict(ser.validated_data)
+        tenant_id = getattr(request, "user_profile", None) and request.user_profile.tenant_id
+        en_contingencia = False
+        if tenant_id:
+            en_contingencia = RegistroContingencia.objects.filter(
+                tenant_id=tenant_id, salida_en__isnull=True,
+            ).exists()
+
+        if en_contingencia:
+            data["indicador_envio_diferido"] = 1
+
         try:
-            xml_bytes, fecha_hora_firma = _construir_xml(
-                tipo, dict(ser.validated_data),
-            )
+            xml_bytes, fecha_hora_firma = _construir_xml(tipo, data)
             return Response({
                 "tipo_ecf": tipo,
                 "xml": xml_bytes.decode("utf-8"),
                 "fecha_hora_firma": fecha_hora_firma,
+                "en_contingencia": en_contingencia,
+                "indicador_envio_diferido": data.get("indicador_envio_diferido"),
             })
 
         except Exception as e:
@@ -1247,6 +1406,116 @@ class RecibirECFView(APIView):
                    changes={"encf": {"new": encf}, "rnc_emisor": {"new": rnc_emisor}})
         return Response({"id": recibido.pk, "encf": encf, "rnc_emisor": rnc_emisor, "estado": "recibido"},
                         status=status.HTTP_201_CREATED)
+
+
+@extend_schema(
+    summary="Enviar Acuse de Recibo (ARECF)",
+    description=(
+        "Genera, firma y envía el Acuse de Recibo de un e-CF recibido al emisor.\n\n"
+        "El ARECF confirma al emisor que su e-CF fue recibido (Estado 0) o no "
+        "(Estado 1, con motivo). Se firma con el certificado .p12 del tenant "
+        "receptor y se envía a la URL de recepción del emisor.\n\n"
+        "El e-CF recibido debe pertenecer al tenant del usuario autenticado."
+    ),
+    tags=["Receptor"],
+    request=EnviarAcuseSerializer,
+)
+class EnviarAcuseView(APIView):
+    """POST /api/recibir/{id}/acuse/ — genera, firma y envía el ARECF."""
+    permission_classes = [permissions.IsAuthenticated, IsEmisor]
+
+    def post(self, request, pk):
+        profile = _resolve_profile(request)
+        if profile is None:
+            return Response({"error": "No autenticado."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        qs = DocumentoECFRecibido.objects.all()
+        if not profile.is_super_admin:
+            qs = qs.filter(tenant_id=profile.tenant_id)
+        recibido = qs.select_related("tenant").filter(pk=pk).first()
+        if recibido is None:
+            return Response({"error": "e-CF recibido no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+
+        tenant = recibido.tenant
+        cert = (
+            CertificadoDigital.objects.filter(tenant=tenant, estado="activo")
+            .order_by("-fecha_activacion")
+            .first()
+        )
+        if cert is None:
+            return Response(
+                {"error": "El tenant receptor no tiene un certificado digital activo."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ser = EnviarAcuseSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        data = ser.validated_data
+
+        from datetime import datetime as dt
+        from ecf_builder.acuse import AcuseRecibo, acuse_to_xml
+        from ecf_signing import sign_ecf
+
+        acuse = AcuseRecibo(
+            rnc_emisor=recibido.rnc_emisor,
+            rnc_comprador=tenant.rnc,
+            encf=recibido.encf,
+            estado=data["estado"],
+            motivo_no_recibido=data.get("motivo_no_recibido"),
+            fecha_hora_acuse=dt.now().strftime("%d-%m-%Y %H:%M:%S"),
+        )
+
+        try:
+            xml_unsigned = acuse_to_xml(acuse)
+            p12_bytes = cert.get_p12_bytes(cert.get_password())
+            xml_firmado = sign_ecf(
+                xml_unsigned, p12_bytes, cert.get_password(),
+                inject_fecha_hora_firma=False,
+            )
+        except Exception as e:
+            recibido.marcar_acuse_error({"error": f"Error al firmar ARECF: {e}"})
+            return Response(
+                {"error": f"Error al firmar ARECF: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not data["enviar"]:
+            recibido.marcar_acuse_enviado(xml_firmado, {"enviado": False})
+            log_action(request, "acuse_generado", "DocumentoECFRecibido", recibido.pk,
+                       changes={"encf": {"new": recibido.encf}, "estado_acuse": {"new": "pendiente"}})
+            return Response({
+                "id": recibido.pk, "encf": recibido.encf,
+                "acuse_estado": "pendiente",
+                "acuse_xml_b64": __import__("base64").b64encode(xml_firmado).decode("utf-8"),
+            })
+
+        try:
+            from ecf_dgii_client.client import submit_arecf
+            from ecf_dgii_client.rate_limiter import dgii_rate_limit
+            with dgii_rate_limit():
+                resultado = submit_arecf(
+                    xml_firmado,
+                    _obtener_token_dgii(recibido),
+                    ambiente=tenant.ambiente,
+                    url_receptor=data.get("url_receptor") or "",
+                )
+            recibido.marcar_acuse_enviado(xml_firmado, resultado)
+        except Exception as e:
+            recibido.marcar_acuse_error({"error": f"Error al enviar ARECF: {e}"})
+            log_action(request, "acuse_error", "DocumentoECFRecibido", recibido.pk,
+                       changes={"encf": {"new": recibido.encf}, "error": {"new": str(e)}})
+            return Response(
+                {"error": f"Error al enviar ARECF: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        log_action(request, "acuse", "DocumentoECFRecibido", recibido.pk,
+                   changes={"encf": {"new": recibido.encf}, "acuse_estado": {"new": "enviado"}})
+        return Response({
+            "id": recibido.pk, "encf": recibido.encf,
+            "acuse_estado": "enviado",
+            "respuesta": resultado,
+        })
 
 
 # ── Catálogos DGII ─────────────────────────────────────────────────

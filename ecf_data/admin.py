@@ -1,6 +1,6 @@
 """Admin de Django para inspección de datos durante desarrollo."""
 from django.contrib import admin
-from .models import Tenant, CertificadoDigital, SecuenciaNCF, DocumentoECF
+from .models import Tenant, CertificadoDigital, SecuenciaNCF, DocumentoECF, RegistroContingencia
 
 
 @admin.register(Tenant)
@@ -49,3 +49,11 @@ class DocumentoECFAdmin(admin.ModelAdmin):
         "creado_en", "firmado_en", "enviado_en",
         "aceptado_en", "rechazado_en", "contingencia_en",
     ]
+
+
+@admin.register(RegistroContingencia)
+class RegistroContingenciaAdmin(admin.ModelAdmin):
+    list_display = ["tenant", "modalidad", "motivo", "entrada_en", "salida_en"]
+    list_filter = ["modalidad", "motivo", "tenant"]
+    search_fields = ["tenant__razon_social", "descripcion"]
+    readonly_fields = ["created_at"]

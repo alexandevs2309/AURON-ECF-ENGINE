@@ -42,6 +42,11 @@ RFCE_BASE = "https://fc.dgii.gov.do/testecf/recepcionfc"
 RFCE_CERTIFICACION_BASE = "https://fc.dgii.gov.do/certecf/recepcionfc"
 RFCE_PRODUCCION_BASE = "https://fc.dgii.gov.do/recepcionfc"
 RFCE_ENDPOINT = "/api/recepcion/ecf"
+# Servicio Emisor-Receptor (DGII): permite a un receptor responder a un
+# contribuyente con un Acuse de Recibo (ARECF) — ver "Comunicación
+# Emisor-Receptor" en "Descripción Técnica de Facturación Electrónica".
+EMISOR_RECEPTOR_BASE = "https://ecf.dgii.gov.do/testecf/emisorreceptor"
+EMISOR_RECEPTOR_ENDPOINT = "/fe/recepcion/api/ecf"
 REQUEST_TIMEOUT = 30.0
 
 
@@ -546,6 +551,85 @@ def submit_rfce(
     if resp.status_code not in (200, 201, 400):
         raise PermanentRejectionError(
             f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}",
+            status_code=resp.status_code,
+        )
+
+    return _parse_response(resp, ECFRejectionError)
+
+
+@retry_dgii()
+def submit_arecf(
+    signed_xml: bytes,
+    token: str,
+    *,
+    ambiente: int = 1,
+    url_receptor: str = "",
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """Envía un Acuse de Recibo (ARECF) firmado al emisor del e-CF.
+
+    El ARECF es la constancia que el receptor envía al emisor confirmando la
+    recepción (o no) del e-CF. Se envía a la URL de recepción del emisor
+    (obtenida vía el servicio de Consulta Directorio) o, en el ambiente de
+    pre-certificación, al servicio Emisor-Receptor de la DGII.
+
+    Args:
+        signed_xml: XML del ARECF firmado digitalmente
+            (generado con ecf_builder.acuse.acuse_to_xml y firmado con
+            ecf_signing.sign_ecf(inject_fecha_hora_firma=False)).
+        token: Token de autenticación.
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
+        url_receptor: URL de recepción del emisor (del Directorio DGII). Si se
+            omite, se usa el servicio Emisor-Receptor de pre-certificación.
+        timeout: Timeout en segundos.
+
+    Returns:
+        dict con la respuesta del emisor (p. ej. {estado, mensaje}).
+
+    Raises:
+        ECFSubmitError: Error de red o HTTP.
+        ECFRejectionError: El emisor rechazó el acuse.
+    """
+    if url_receptor:
+        url = url_receptor.rstrip("/") + EMISOR_RECEPTOR_ENDPOINT
+    else:
+        base_url = get_base_url(ambiente)
+        if base_url.endswith("/testecf"):
+            url = f"{EMISOR_RECEPTOR_BASE}{EMISOR_RECEPTOR_ENDPOINT}"
+        else:
+            raise ECFSubmitError(
+                "El envío de ARECF requiere la URL de recepción del emisor "
+                "(url_receptor) fuera del ambiente de pre-certificación."
+            )
+    headers = {"Authorization": f"bearer {token}"}
+
+    try:
+        resp = httpx.post(
+            url,
+            headers=headers,
+            files={"xml": ("arecf_firmado.xml", signed_xml, "application/xml")},
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise ECFSubmitError(f"Timeout al enviar ARECF: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise ECFSubmitError(f"Error de red al enviar ARECF: {exc}") from exc
+
+    if resp.status_code >= 500:
+        raise ECFSubmitError(
+            f"HTTP {resp.status_code} al enviar ARECF: {resp.text[:300]}"
+        )
+    if resp.status_code == 429:
+        retry_after = resp.headers.get("Retry-After")
+        raise TemporaryDGIIError(
+            f"HTTP 429 (rate limited) al enviar ARECF: {resp.text[:300]}",
+            retry_after=retry_after,
+            status_code=429,
+        )
+    if resp.status_code not in (200, 201, 400):
+        raise PermanentRejectionError(
+            f"HTTP {resp.status_code} al enviar ARECF: {resp.text[:300]}",
             status_code=resp.status_code,
         )
 

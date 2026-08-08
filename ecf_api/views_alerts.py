@@ -63,7 +63,7 @@ def acknowledge_alert_view(request, pk):
 @permission_classes([permissions.IsAuthenticated])
 def run_alert_checks(request):
     """Triggers all alert checks for the current tenant. Call periodically via cron."""
-    from ecf_api.alerts import check_certificate_expiry, check_repetitive_errors
+    from ecf_api.alerts import check_certificate_expiry, check_contingencia_vencida, check_repetitive_errors
     from ecf_api.permissions import _resolve_profile
     profile = _resolve_profile(request)
     if not profile:
@@ -73,7 +73,9 @@ def run_alert_checks(request):
     if profile.is_super_admin:
         check_certificate_expiry()
         check_repetitive_errors()
+        check_contingencia_vencida()
     else:
         check_certificate_expiry(tenant=profile.tenant_id)
         check_repetitive_errors(tenant=profile.tenant_id)
+        check_contingencia_vencida(tenant=profile.tenant_id)
     return Response({"status": "checks_completed"})

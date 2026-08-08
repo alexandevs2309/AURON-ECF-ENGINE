@@ -66,8 +66,40 @@ def _build_32_unsigned_con_propina() -> bytes:
     return ecf32_to_xml(doc)
 
 
+def _build_32_contingencia() -> bytes:
+    """XML tipo 32 con IndicadorEnvioDiferido=1 (emitido en contingencia)."""
+    from ecf_builder import ecf32_to_xml
+    from ecf_builder.models import (
+        Comprador32, ECF32, Emisor, IdDoc, Item, Totales,
+    )
+    doc = ECF32(
+        id_doc=IdDoc(
+            tipo_ecf=32, encf="E320000000013", tipo_ingresos="01",
+            tipo_pago=1, indicador_envio_diferido=1,
+        ),
+        emisor=Emisor(
+            rnc_emisor="10100000003", razon_social_emisor="D'Yiya SRL",
+            nombre_comercial="D'Yiya",
+            direccion_emisor="Av. Principal 12",
+            fecha_emision="07-08-2026",
+            correo_emisor="caja@dyiya.com",
+        ),
+        comprador=Comprador32(razon_social_comprador="Cliente Mostrador"),
+        totales=Totales(
+            monto_total="590.00", monto_gravado_total="500.00",
+            total_itbis="90.00", itbis1=18,
+        ),
+        items=[Item(
+            numero_linea=1, indicador_facturacion=1, nombre_item="Filete Mignon",
+            indicador_bien_o_servicio=2, cantidad_item="1",
+            precio_unitario_item="500.00", monto_item="500.00",
+        )],
+        fecha_hora_firma="07-08-2026 20:15:00",
+    )
+    return ecf32_to_xml(doc)
+
+
 def _build_34_unsigned() -> bytes:
-    """XML tipo 34 (Nota de Crédito) con InformacionReferencia."""
     from ecf_builder import ecf34_to_xml
     from ecf_builder.models import (
         Comprador32, ECF34, Emisor, IdDoc34, InformacionReferencia, Item, Totales,
@@ -147,6 +179,24 @@ class RepresentacionPDFTests(APITestCase):
         self.assertEqual(data["tipo_ecf"], 34)
         self.assertEqual(data["referencia"]["ncf_modificado"], "E320000000003")
         self.assertEqual(data["referencia"]["codigo"], 1)
+
+    def test_detectar_envio_diferido_en_ri(self):
+        from ecf_api.representacion import _parsear_documento, generar_representacion_impresa
+        doc = DocumentoECF.objects.create(
+            tenant=self.tenant, tipo_documento=32, encf="E320000000013",
+            estado=EstadoDocumento.EN_CONTINGENCIA, fecha_emision=date(2026, 8, 7),
+            xml_unsigned=_build_32_contingencia(),
+        )
+        data = _parsear_documento(doc)
+        self.assertEqual(data["indicador_envio_diferido"], 1)
+        self.assertTrue(data["en_contingencia"])
+        pdf = generar_representacion_impresa(doc)
+        self.assertTrue(pdf.startswith(b"%PDF"))
+
+    def test_ri_sin_contingencia_estado_normal(self):
+        from ecf_api.representacion import _parsear_documento
+        data = _parsear_documento(self.doc)
+        self.assertFalse(data["en_contingencia"])
 
     def test_sin_xml_lanza_error(self):
         from ecf_api.representacion import generar_representacion_impresa

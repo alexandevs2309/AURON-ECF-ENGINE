@@ -8,6 +8,11 @@ from .anulacion import (
     SolicitudAnulacion,
     RangoAnulacion,
 )
+from .acuse import (
+    build_acuse_xml,
+    acuse_to_xml,
+    AcuseRecibo,
+)
 from .exceptions import ECFBuilderError, ECFValidationError, ECFMissingFieldError
 
 
@@ -48,10 +53,15 @@ def solicitud_anulacion_xml(solicitud: SolicitudAnulacion) -> bytes:
     return solicitud_anulacion_to_xml(solicitud)
 
 
+def acuse_recibo_xml(acuse: AcuseRecibo) -> bytes:
+    """Construye y serializa un Acuse de Recibo (ARECF). XML sin firmar."""
+    return acuse_to_xml(acuse)
+
+
 __all__ = [
     "ecf31_to_xml", "ecf32_to_xml", "ecf33_to_xml", "ecf34_to_xml",
-    "solicitud_anulacion_xml",
+    "solicitud_anulacion_xml", "acuse_recibo_xml",
     "ECF31", "ECF32", "ECF33", "ECF34",
-    "SolicitudAnulacion", "RangoAnulacion",
+    "SolicitudAnulacion", "RangoAnulacion", "AcuseRecibo",
     "ECFBuilderError", "ECFValidationError", "ECFMissingFieldError",
 ]

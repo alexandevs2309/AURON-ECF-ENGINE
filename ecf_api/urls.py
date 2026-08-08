@@ -10,6 +10,7 @@ URL routing para la API REST de e-CF.
 /api/secuencias/        — CRUD secuencias NCF + reservar
 /api/documentos/        — CRUD documentos + firmar/enviar/rfce/batch
 /api/recibir/           — Recibir e-CF de otros contribuyentes
+/api/recibir/{id}/acuse/ — Generar/firmar/enviar Acuse de Recibo (ARECF)
 /api/build/{tipo}/      — Construir XML desde JSON
 /api/catalogos/         — Catálogos DGII
 /api/export/{id}/       — Descargar XML de un documento
@@ -54,6 +55,7 @@ urlpatterns = [
 
     # Receptor
     path("recibir/", views.RecibirECFView.as_view(), name="recibir_ecf"),
+    path("recibir/<int:pk>/acuse/", views.EnviarAcuseView.as_view(), name="enviar_acuse"),
 
     # Catalogos
     path("catalogos/", views.CatalogoListView.as_view(), name="catalogos_list"),

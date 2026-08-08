@@ -6,6 +6,7 @@ from .client import (
     query_trackids,
     query_status,
     submit_rfce,
+    submit_arecf,
     TESTECF_BASE,
 )
 from .exceptions import (
@@ -29,6 +30,7 @@ __all__ = [
     "query_trackids",
     "query_status",
     "submit_rfce",
+    "submit_arecf",
     "TESTECF_BASE",
     "DGIIClientError",
     "SeedFetchError",

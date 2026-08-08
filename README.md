@@ -234,6 +234,21 @@ Base URL: `http://localhost:8000/api/`
 | POST | `/build/33/` | Construir XML tipo 33 |
 | POST | `/build/34/` | Construir XML tipo 34 |
 
+### Contingencia FE (Instructivo DGII)
+
+| Método | Endpoint | Descripción |
+|--------|----------|-------------|
+| GET | `/tenants/{id}/contingencia-activa/` | Registro de contingencia activo o `null` |
+| GET | `/tenants/{id}/contingencia-historico/` | Histórico de contingencias declaradas |
+| POST | `/tenants/{id}/contingencia-entrada/` | Declarar entrada (Total/Parcial + motivo + descripción) |
+| POST | `/tenants/{id}/contingencia-salida/` | Declarar salida; responde `pendientes_reenvio` |
+
+Con la contingencia activa, el motor **fuerza `IndicadorEnvioDiferido=1`** al construir
+los e-CF (emisión offline) y la Representación Impresa muestra la **leyenda oficial DGII**.
+Para reenviar los e-CF emitidos en contingencia: `POST /documentos/batch-enviar/` (acepta
+estados `FIRMADO` y `EN_CONTINGENCIA`). Plazos DGII (Decreto 587-24): envío ≤72h tras
+restablecer la conexión; reemplazo de comprobantes no electrónicos ≤30 días.
+
 ### Receptor
 
 | Método | Endpoint | Descripción |

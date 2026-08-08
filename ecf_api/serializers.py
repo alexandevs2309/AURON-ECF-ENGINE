@@ -14,6 +14,8 @@ from rest_framework import serializers
 from ecf_data.models import (
     CertificadoDigital,
     DocumentoECF,
+    ModalidadContingencia,
+    MotivoContingencia,
     SecuenciaNCF,
     Tenant,
     WebhookSubscription,
@@ -358,6 +360,42 @@ class RecibirECFSerializer(serializers.Serializer):
     )
 
 
+class EnviarAcuseSerializer(serializers.Serializer):
+    """Input para generar y enviar el Acuse de Recibo (ARECF) de un e-CF.
+
+    El ARECF se construye con el certificado del tenant receptor y se envía
+    a la URL de recepción del emisor (url_receptor, del Directorio DGII).
+    En el ambiente de pre-certificación se usa el servicio Emisor-Receptor.
+    """
+    estado = serializers.ChoiceField(
+        choices=["0", "1"],
+        default="0",
+        help_text="0: e-CF Recibido, 1: e-CF No Recibido.",
+    )
+    motivo_no_recibido = serializers.IntegerField(
+        required=False, allow_null=True,
+        help_text="Código del motivo de no recibo (obligatorio si estado=1): "
+                  "1 Error de especificación, 2 Error de Firma Digital, "
+                  "3 Envío duplicado, 4 RNC Comprador no corresponde.",
+    )
+    url_receptor = serializers.CharField(
+        required=False, allow_blank=True, default="",
+        help_text="URL de recepción del emisor (del Directorio DGII). En "
+                  "testecf se usa el servicio Emisor-Receptor si se omite.",
+    )
+    enviar = serializers.BooleanField(
+        default=True,
+        help_text="Si True, envía el ARECF al emisor tras firmarlo.",
+    )
+
+    def validate(self, attrs):
+        if attrs.get("estado") == "1" and not attrs.get("motivo_no_recibido"):
+            raise serializers.ValidationError(
+                "motivo_no_recibido es obligatorio cuando estado=1 (No Recibido)."
+            )
+        return attrs
+
+
 # ── Batch ────────────────────────────────────────────────────────────
 
 class BatchEnviarSerializer(serializers.Serializer):
@@ -370,6 +408,32 @@ class BatchEnviarSerializer(serializers.Serializer):
     )
     token = serializers.CharField(
         help_text="Token de autenticación de la DGII (bearer).",
+    )
+
+
+# ── Contingencia ────────────────────────────────────────────────────
+
+class EntradaContingenciaSerializer(serializers.Serializer):
+    """Input para declarar la entrada en contingencia de un tenant."""
+    modalidad = serializers.ChoiceField(
+        choices=ModalidadContingencia.choices,
+        default=ModalidadContingencia.TOTAL,
+    )
+    motivo = serializers.ChoiceField(
+        choices=MotivoContingencia.choices,
+        default=MotivoContingencia.FALTA_CONECTIVIDAD,
+    )
+    descripcion = serializers.CharField(
+        required=False, allow_blank=True, default="",
+        help_text="Razón de la solicitud de contingencia (requerida por DGII).",
+    )
+
+
+class SalidaContingenciaSerializer(serializers.Serializer):
+    """Input para declarar la salida de contingencia de un tenant."""
+    descripcion = serializers.CharField(
+        required=False, allow_blank=True, default="",
+        help_text="Reseña del inconveniente resuelto.",
     )
 
 

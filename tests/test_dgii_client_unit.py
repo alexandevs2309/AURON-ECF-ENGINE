@@ -15,6 +15,7 @@ from ecf_dgii_client import (
     query_trackids,
     query_status,
     submit_rfce,
+    submit_arecf,
 )
 from ecf_dgii_client.exceptions import (
     ECFSubmitError,
@@ -290,3 +291,70 @@ class TestAnularECF:
 
         with pytest.raises(TemporaryDGIIError, match="429"):
             anular_ecf(self.FIRMADO, "test-token")
+
+
+class TestSubmitARECF:
+    """Tests para submit_arecf()."""
+
+    ARECF = b"<ARECF><DetalleAcusedeRecibo/></ARECF>"
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_envia_via_emisor_receptor_testecf(self, mock_post):
+        mock_post.return_value = _mock_response(200, {"estado": "ok"})
+
+        result = submit_arecf(self.ARECF, "test-token", ambiente=1)
+
+        assert result["estado"] == "ok"
+        call_args = mock_post.call_args
+        url = call_args.args[0]
+        assert url == "https://ecf.dgii.gov.do/testecf/emisorreceptor/fe/recepcion/api/ecf"
+        assert "bearer test-token" in call_args.kwargs["headers"]["Authorization"]
+        files = call_args.kwargs["files"]
+        fname, content, ctype = files["xml"]
+        assert ctype == "application/xml"
+        assert content == self.ARECF
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_envia_con_url_receptor(self, mock_post):
+        mock_post.return_value = _mock_response(200, {"estado": "ok"})
+
+        submit_arecf(
+            self.ARECF, "test-token", ambiente=3,
+            url_receptor="https://emisor.com/recepcion",
+        )
+
+        url = mock_post.call_args.args[0]
+        assert url == "https://emisor.com/recepcion/fe/recepcion/api/ecf"
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_fuera_de_testecf_exige_url(self, mock_post):
+        with pytest.raises(ECFSubmitError, match="url_receptor"):
+            submit_arecf(self.ARECF, "test-token", ambiente=3)
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_rechazo_emisor(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "codigo": 2, "estado": "rechazado",
+            "mensajes": [{"valor": "Firma inválida"}],
+        })
+
+        with pytest.raises(ECFRejectionError, match="Firma"):
+            submit_arecf(self.ARECF, "test-token")
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_error_http(self, mock_post):
+        mock_post.return_value = _mock_response(500, json_data=None, content_type="text/plain")
+
+        with pytest.raises(ECFSubmitError, match="HTTP 500"):
+            submit_arecf(self.ARECF, "test-token")
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_respuesta_xml(self, mock_post):
+        mock_post.return_value = _mock_response(
+            200, xml_data="<Respuesta><estado>ok</estado></Respuesta>",
+            content_type="application/xml",
+        )
+
+        result = submit_arecf(self.ARECF, "test-token")
+
+        assert result["estado"] == "ok"

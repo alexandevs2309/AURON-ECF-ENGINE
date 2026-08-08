@@ -11,8 +11,27 @@ multi-tenant: cualquier sistema de facturación puede consumirla vía su
 API. No depende de ningún otro proyecto ni cliente concreto.
 
 ## Estado actual del proyecto
-**Última sesión — Anulación de e-CF corregida (NC tipo 34) + builder ANECF confirmado contra XSD oficial + Representación Impresa (PDF). 278 tests verdes (PostgreSQL).**
+**Última sesión — Flujo de contingencia DGII completo (entrada/salida/reenvío/RI con leyenda) + anulación ANECF confirmada contra XSD oficial + Representación Impresa (PDF). 301 tests verdes (PostgreSQL).**
 
+- **Contingencia FE (Instructivo DGII implementado)**: `ecf_data/models.py::RegistroContingencia` —
+  declaración de entrada/salida de contingencia por tenant (modalidad Total/Parcial, motivo
+  falta_conectividad/imposibilidad_emitir, único activo a la vez por constraint único). API en
+  `ecf_api/views.py::TenantViewSet`:
+  - `GET  /api/tenants/{id}/contingencia-activa/` — registro activo o `null`
+  - `GET  /api/tenants/{id}/contingencia-historico/` — histórico de contingencias
+  - `POST /api/tenants/{id}/contingencia-entrada/` — inicia contingencia (Total/Parcial + descripción)
+  - `POST /api/tenants/{id}/contingencia-salida/` — cierra la activa y reporta `pendientes_reenvio`
+  - Mientras la contingencia está activa, `POST /api/build/{tipo}/` **fuerza
+    `IndicadorEnvioDiferido=1`** en el XML (flujo offline de la DGII) y responde
+    `en_contingencia` + `indicador_envio_diferido`.
+  - `Representación Impresa` incluye la **leyenda oficial DGII** en recuadro dorado:
+    "e-CF emitido en modalidad de Contingencia..." cuando `IndicadorEnvioDiferido=1`
+    o estado `EN_CONTINGENCIA`.
+  - `batch-enviar` ahora acepta docs **FIRMADO y EN_CONTINGENCIA** (reenvío tras salir).
+  - Alerta `CONTINGENCIA_VENCIDA` (crítica) si un e-CF lleva >72h en contingencia
+    (`ecf_api/alerts.py::check_contingencia_vencida`, registrada en `/api/alertas/check/`).
+  - Plazos DGII (Decreto 587-24 Art. 40): envío ≤72h tras restablecer conexión;
+    reemplazo de comprobantes no electrónicos ≤30 días; contingencia máx 15 días calendario.
 - `ecf_builder/` tipos 31, 32, 33, 34 — tests en verde.
 - `ecf_builder/anulacion.py` — **nuevo**: builder `build_solicitud_anulacion_xml` /
   `solicitud_anulacion_to_xml` para el servicio DGII `anulacionrangos`
@@ -75,12 +94,16 @@ API. No depende de ningún otro proyecto ni cliente concreto.
   - Tags: Auth, Tenants, Certificados, Secuencias NCF, Documentos e-CF,
     Receptor, Build XML, Catálogos, Export, Webhooks
   - Enum overrides: EstadoDocumento, EstadoCertificado, AmbienteDGII, TipoDocumento
-- Tests: 278 passed, 1 skipped (en PostgreSQL via Docker).
+- Tests: 301 passed, 1 skipped (en PostgreSQL via Docker).
   - `tests/test_anulacion_builder.py` — 15 tests del builder de anulación de rangos
     (incl. validación contra el XSD oficial `ANECF v.1.0`)
   - `tests/test_anulacion_observado.py` — anulación vía NC tipo 34 + observado
-  - `tests/test_representacion.py` — 9 tests de la Representación Impresa (PDF)
-    y del endpoint `/api/export/{id}/representacion/`
+  - `tests/test_representacion.py` — 12 tests de la Representación Impresa (PDF),
+    del endpoint `/api/export/{id}/representacion/` y de la leyenda de contingencia
+  - `tests/test_contingencia.py` — 22 tests del flujo de contingencia DGII:
+    modelo `RegistroContingencia`, API entrada/salida/activa/histórico,
+    `IndicadorEnvioDiferido=1` forzado al construir, reenvío con batch-enviar,
+    alerta `CONTINGENCIA_VENCIDA` (72h)
   - 13 tests de webhook dispatch (unit + integración con API)
   - 39 tests Fase 8 (receptor, catálogos, export, webhooks CRUD, RFCE, batch)
   - 1 skipped: `test_sign_ecf_produces_valid_structure` (certificado de test)

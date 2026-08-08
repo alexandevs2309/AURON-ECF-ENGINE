@@ -634,6 +634,23 @@ class DocumentoECFRecibido(models.Model):
     fecha_emision = models.DateField(blank=True, null=True)
     recibido_en = models.DateTimeField(auto_now_add=True)
     validado_en = models.DateTimeField(blank=True, null=True)
+    # ── Acuse de Recibo (ARECF) ──
+    acuse_estado = models.CharField(
+        max_length=20,
+        choices=[("pendiente", "Pendiente"), ("enviado", "Enviado"),
+                 ("error", "Error")],
+        default="pendiente",
+        help_text="Estado del Acuse de Recibo enviado al emisor.",
+    )
+    acuse_xml = models.BinaryField(
+        blank=True, null=True,
+        help_text="XML del ARECF firmado digitalmente.",
+    )
+    acuse_enviado_en = models.DateTimeField(blank=True, null=True)
+    acuse_respuesta = models.JSONField(
+        blank=True, null=True,
+        help_text="Respuesta del emisor al acuse de recibo.",
+    )
 
     class Meta:
         verbose_name = "e-CF Recibido"
@@ -644,6 +661,29 @@ class DocumentoECFRecibido(models.Model):
     def __str__(self):
         return f"{self.encf} de {self.rnc_emisor} — {self.get_estado_display()}"
 
+    def marcar_acuse_enviado(self, xml_acuse: bytes, respuesta: dict | None = None):
+        """Registra el envío del ARECF al emisor.
+
+        Args:
+            xml_acuse: XML del ARECF firmado.
+            respuesta: Respuesta del emisor (opcional).
+        """
+        self.acuse_estado = "enviado"
+        self.acuse_xml = xml_acuse
+        self.acuse_enviado_en = timezone.now()
+        if respuesta is not None:
+            self.acuse_respuesta = respuesta
+        self.save(update_fields=[
+            "acuse_estado", "acuse_xml", "acuse_enviado_en", "acuse_respuesta",
+        ])
+
+    def marcar_acuse_error(self, respuesta: dict | None = None):
+        """Marca el ARECF como fallido tras un error de envío."""
+        self.acuse_estado = "error"
+        if respuesta is not None:
+            self.acuse_respuesta = respuesta
+        self.save(update_fields=["acuse_estado", "acuse_respuesta"])
+
 
 class AlertType(models.TextChoices):
     CERT_EXPIRING = "cert_expiring", "Certificado por vencer"
@@ -653,6 +693,7 @@ class AlertType(models.TextChoices):
     RETRY_EXHAUSTED = "retry_exhausted", "Reintentos agotados"
     INVALID_SIGNATURE = "invalid_signature", "Firma inválida"
     REPETITIVE_ERRORS = "repetitive_errors", "Errores repetitivos"
+    CONTINGENCIA_VENCIDA = "contingencia_vencida", "Contingencia vencida"
 
 
 class AlertSeverity(models.TextChoices):
@@ -735,3 +776,73 @@ class WebhookSubscription(models.Model):
         return hmac.new(
             self.secret.encode(), payload_bytes, hashlib.sha256,
         ).hexdigest()
+
+
+class ModalidadContingencia(models.TextChoices):
+    """Alcance de la contingencia declarada (Instructivo Contingencia FE, DGII)."""
+    TOTAL = "total", "Total (todas las operaciones/sucursales)"
+    PARCIAL = "parcial", "Parcial (solo una sucursal o unidad de negocio)"
+
+
+class MotivoContingencia(models.TextChoices):
+    """Motivos de entrada en contingencia según el instructivo DGII."""
+    FALTA_CONECTIVIDAD = "falta_conectividad", "Falta de conectividad o intermitencia"
+    IMPOSIBILIDAD_EMITIR = "imposibilidad_emitir", "Imposibilidad técnica de emitir e-CF"
+
+
+class RegistroContingencia(models.Model):
+    """Declaración de entrada/salida de contingencia de un tenant.
+
+    Implementa el flujo del "Instructivo Contingencia FE" de la DGII:
+    - Entrada en contingencia (modalidad Total o Parcial) con descripción.
+    - Salida de contingencia una vez subsanada la causa.
+    - Histórico de contingencias declaradas.
+
+    Regla: un tenant tiene como máximo UNA contingencia activa
+    (salida_en IS NULL) a la vez.
+    """
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="contingencias",
+    )
+    modalidad = models.CharField(
+        max_length=10, choices=ModalidadContingencia.choices,
+        default=ModalidadContingencia.TOTAL,
+    )
+    motivo = models.CharField(
+        max_length=30, choices=MotivoContingencia.choices,
+        default=MotivoContingencia.FALTA_CONECTIVIDAD,
+    )
+    descripcion = models.TextField(blank=True, default="")
+    entrada_en = models.DateTimeField(default=timezone.now)
+    salida_en = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Registro de Contingencia"
+        verbose_name_plural = "Registros de Contingencia"
+        ordering = ["-entrada_en"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant"],
+                condition=models.Q(salida_en__isnull=True),
+                name="una_contingencia_activa_por_tenant",
+            ),
+        ]
+
+    def __str__(self):
+        estado = "activa" if self.salida_en is None else "cerrada"
+        return f"{self.tenant.razon_social} — {self.get_modalidad_display()} ({estado})"
+
+    @property
+    def esta_activa(self) -> bool:
+        return self.salida_en is None
+
+    def cerrar(self, descripcion_salida: str = ""):
+        """Declara la salida de contingencia. Idempotente."""
+        if self.salida_en is not None:
+            return
+        self.salida_en = timezone.now()
+        if descripcion_salida:
+            self.descripcion = (self.descripcion + "\n" if self.descripcion else "") + \
+                f"[Salida] {descripcion_salida}"
+        self.save(update_fields=["salida_en", "descripcion"])

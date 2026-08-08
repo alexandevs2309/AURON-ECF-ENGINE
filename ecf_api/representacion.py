@@ -155,6 +155,7 @@ def _parsear_documento(doc: DocumentoECF) -> dict:
         })
 
     tipo_ecf = _int(id_doc, "TipoeCF")
+    indicador_envio_diferido = _int(id_doc, "IndicadorEnvioDiferido")
 
     return {
         "tipo_ecf": tipo_ecf,
@@ -162,6 +163,8 @@ def _parsear_documento(doc: DocumentoECF) -> dict:
         "encf": _t(id_doc, "eNCF") or doc.encf,
         "fecha_emision": _t(emisor_el, "FechaEmision"),
         "fecha_hora_firma": _t(root, "FechaHoraFirma"),
+        "indicador_envio_diferido": indicador_envio_diferido,
+        "en_contingencia": indicador_envio_diferido == 1 or doc.estado == EstadoDocumento.EN_CONTINGENCIA,
         "emisor": {
             "rnc": _t(emisor_el, "RNCEmisor"),
             "razon_social": _t(emisor_el, "RazonSocialEmisor"),
@@ -370,6 +373,34 @@ def _seccion_referencia(doc_data: dict) -> list:
     return story
 
 
+_LEYENDA_CONTINGENCIA = (
+    "e-CF emitido en modalidad de Contingencia, el cual podrá ser consultado "
+    "para su validez fiscal, a partir de las setenta y dos (72) horas."
+)
+
+
+def _seccion_contingencia(doc_data: dict) -> list:
+    """Recuadro con la leyenda oficial DGII para e-CF emitidos en contingencia."""
+    if not doc_data.get("en_contingencia"):
+        return []
+    texto = Paragraph(
+        f"<b>CONTINGENCIA:</b> {_LEYENDA_CONTINGENCIA}",
+        ParagraphStyle(
+            "LeyendaContingencia", parent=_S["Normal"], fontName="Helvetica-Bold",
+            fontSize=8, leading=10.5, textColor=_COLOR_TEXT,
+        ),
+    )
+    tabla = Table([[texto]], colWidths=[6.9 * inch])
+    tabla.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FEF3C7")),
+        ("BOX", (0, 0), (-1, -1), 1, _COLOR_ACCENT),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    return [tabla, Spacer(1, 3 * mm)]
+
+
 def _seccion_items(doc_data: dict) -> list:
     story = [Paragraph("DETALLE DE BIENES O SERVICIOS", ParagraphStyle(
         "TituloSeccion", parent=_S["Normal"], fontName="Helvetica-Bold",
@@ -447,6 +478,7 @@ def generar_representacion_impresa(doc: DocumentoECF) -> bytes:
 
     story = []
     story += _cabecera(doc_data)
+    story += _seccion_contingencia(doc_data)
     story += _datos_documento(doc_data)
     story += _seccion_comprador(doc_data)
     story += _seccion_referencia(doc_data)
