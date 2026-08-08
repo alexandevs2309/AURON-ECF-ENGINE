@@ -57,7 +57,7 @@ def test_raiz_y_encabezado():
     assert root.tag == ANULACION_ROOT_ELEMENT
     enc = root.find("Encabezado")
     assert enc is not None
-    assert enc.find("Version").text == "1.00"
+    assert enc.find("Version").text == "1.0"
     assert enc.find("RncEmisor").text == "101234567"
     assert enc.find("CantidadeNCFAnulados").text == "5"
     assert enc.find("FechaHoraAnulacioneNCF").text == NOW
@@ -70,8 +70,10 @@ def test_detalle_anulacion_estructura():
     assert anul.find("NoLinea").text == "1"
     assert anul.find("TipoeCF").text == "31"
     tabla = anul.find("TablaRangoSecuenciasAnuladaseNCF")
-    assert tabla.find("SecuenciaeNCFDesde").text == "E310000000001"
-    assert tabla.find("SecuenciaeNCFHasta").text == "E310000000005"
+    sec = tabla.find("Secuencias")
+    assert sec is not None
+    assert sec.find("SecuenciaeNCFDesde").text == "E310000000001"
+    assert sec.find("SecuenciaeNCFHasta").text == "E310000000005"
     assert anul.find("CantidadeNCFAnulados").text == "5"
 
 
@@ -95,8 +97,8 @@ def test_acepta_secuencia_solo_numero():
     ])
     root = build_solicitud_anulacion_xml(sol)
     tabla = root.find("DetalleAnulacion/Anulacion/TablaRangoSecuenciasAnuladaseNCF")
-    assert tabla.find("SecuenciaeNCFDesde").text == "E310000000001"
-    assert tabla.find("SecuenciaeNCFHasta").text == "E310000000007"
+    assert tabla.find("Secuencias/SecuenciaeNCFDesde").text == "E310000000001"
+    assert tabla.find("Secuencias/SecuenciaeNCFHasta").text == "E310000000007"
     assert root.find("Encabezado/CantidadeNCFAnulados").text == "7"
 
 
@@ -169,3 +171,54 @@ def test_se_firma_con_sign_ecf_sin_fecha_inyectada():
     dsig = "http://www.w3.org/2000/09/xmldsig#"
     assert root.find(f"{{{dsig}}}Signature") is not None
     assert root.find("Encabezado/FechaHoraAnulacioneNCF") is not None
+
+
+# ---------------------------------------------------------------------------
+# Validación contra el XSD oficial ANECF v.1.0
+# ---------------------------------------------------------------------------
+
+def test_xml_valido_contra_xsd_oficial_anecf():
+    """El XML generado cumple el XSD oficial ANECF v.1.0 (sin firmar)."""
+    from ecf_builder.validator import validate_anulacion
+
+    root = build_solicitud_anulacion_xml(_solicitud())
+    validate_anulacion(root)  # no debe lanzar
+
+
+def test_xml_firmado_valido_contra_xsd_oficial_anecf():
+    """Firmado, <Signature> cae en el slot <xs:any> del XSD y sigue válido."""
+    from tests.test_api import _create_test_p12_bytes
+    from ecf_signing import sign_ecf
+    from ecf_builder.validator import validate_anulacion
+    from lxml import etree as _etree
+
+    p12, key, cert = _create_test_p12_bytes()
+    firmado = sign_ecf(
+        solicitud_anulacion_xml(_solicitud()),
+        p12, "pass123", inject_fecha_hora_firma=False,
+    )
+    validate_anulacion(_etree.fromstring(firmado))
+
+
+def test_xml_sin_wrapper_secuencias_es_invalido():
+    """Regresión: sin el wrapper <Secuencias> el XML NO cumple el XSD oficial."""
+    from ecf_builder.validator import validate_anulacion
+    from ecf_builder.exceptions import ECFValidationError
+
+    root = etree.Element("ANECF")
+    enc = etree.SubElement(root, "Encabezado")
+    etree.SubElement(enc, "Version").text = "1.0"
+    etree.SubElement(enc, "RncEmisor").text = "101234567"
+    etree.SubElement(enc, "CantidadeNCFAnulados").text = "1"
+    etree.SubElement(enc, "FechaHoraAnulacioneNCF").text = NOW
+    detalle = etree.SubElement(root, "DetalleAnulacion")
+    anul = etree.SubElement(detalle, "Anulacion")
+    etree.SubElement(anul, "NoLinea").text = "1"
+    etree.SubElement(anul, "TipoeCF").text = "31"
+    tabla = etree.SubElement(anul, "TablaRangoSecuenciasAnuladaseNCF")
+    etree.SubElement(tabla, "SecuenciaeNCFDesde").text = "E310000000001"
+    etree.SubElement(tabla, "SecuenciaeNCFHasta").text = "E310000000001"
+    etree.SubElement(anul, "CantidadeNCFAnulados").text = "1"
+
+    with pytest.raises(ECFValidationError):
+        validate_anulacion(root)

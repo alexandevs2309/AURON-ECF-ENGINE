@@ -31,14 +31,33 @@ def _schema(tipo: int) -> etree.XMLSchema:
 def _relax_signature_slot(tree: etree._ElementTree) -> None:
     """Hace opcional el <xs:any> (slot de Signature) en el XSD."""
     ns_xs = "http://www.w3.org/2001/XMLSchema"
+    root_el = tree.getroot()
     for any_el in tree.iter(f"{{{ns_xs}}}any"):
         parent = any_el.getparent()
-        if parent is not None and etree.QName(parent).localname == "sequence":
-            grandparent = parent.getparent()
-            if grandparent is not None and etree.QName(grandparent).localname == "complexType":
-                ggp = grandparent.getparent()
-                if ggp is not None and ggp.get("name") == "ECF":
-                    any_el.set("minOccurs", "0")
+        if parent is None or etree.QName(parent).localname != "sequence":
+            continue
+        ct = parent.getparent()
+        if ct is None or etree.QName(ct).localname != "complexType":
+            continue
+        elem = ct.getparent()
+        if (
+            elem is not None
+            and etree.QName(elem).localname == "element"
+            and elem.getparent() is root_el
+        ):
+            any_el.set("minOccurs", "0")
+
+
+@lru_cache(maxsize=None)
+def _schema_anulacion() -> etree.XMLSchema:
+    """XSD oficial ANECF v.1.0 (anulación de rangos), con slot de firma opcional."""
+    path = os.path.join(_XSD_DIR, "ANECF v.1.0.xsd")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"XSD no encontrado: {path}")
+    with open(path, "rb") as f:
+        tree = etree.parse(f)
+    _relax_signature_slot(tree)
+    return etree.XMLSchema(tree)
 
 
 def validate(root: etree._Element, tipo: int) -> None:
@@ -47,6 +66,15 @@ def validate(root: etree._Element, tipo: int) -> None:
     Lanza ECFValidationError con el primer error si no es válido.
     """
     schema = _schema(tipo)
+    if not schema.validate(root):
+        errors = schema.error_log
+        msg = errors[0].message if errors else "Error de validación XSD desconocido."
+        raise ECFValidationError(msg)
+
+
+def validate_anulacion(root: etree._Element) -> None:
+    """Valida un <ANECF> contra el XSD oficial ANECF v.1.0."""
+    schema = _schema_anulacion()
     if not schema.validate(root):
         errors = schema.error_log
         msg = errors[0].message if errors else "Error de validación XSD desconocido."

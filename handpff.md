@@ -31,7 +31,11 @@ seleccionada — el rango se usa solo como contrato del cliente HTTP.
       repo de referencia `victors1681/dgii-ecf` (src/networking/RestApi.ts) y el
       PDF oficial de DGII "Formato Anulación de e-NCF v1.0".
 - [x] Todo #2: builder `build_solicitud_anulacion_xml` + tests — **completado**
-      (`ecf_builder/anulacion.py` + `tests/test_anulacion_builder.py`, 12 tests)
+      (`ecf_builder/anulacion.py` + `tests/test_anulacion_builder.py`, 15 tests).
+      **Raíz confirmada por el XSD oficial** `ANECF v.1.0` (descargado de la
+      documentación e-CF de la DGII, guardado en `xsd/ANECF v.1.0.xsd`):
+      elemento raíz `ANECF`, `Version` = `"1.0"`, wrapper `<Secuencias>`.
+      Validación XSD: `ecf_builder/validator.py::validate_anulacion`.
 - [x] Todo #3: corregir `anular_ecf` (XML firmado multipart) + tests mock —
       **completado** (`ANULAR_ENDPOINT` → `anulacionrangos/api/operaciones/anularrango`,
       firma `anular_ecf(signed_xml, token, ...)`; `tests/test_dgii_client_unit.py`)
@@ -102,15 +106,16 @@ seleccionada — el rango se usa solo como contrato del cliente HTTP.
 | Intento | Resultado |
 |---|---|
 | **`anular_ecf` con JSON a `/recepcion/api/anulacion`** (estado actual del código) | **Bug raíz.** El endpoint no existe; DGII rechaza. Es lo que estamos arreglando. |
-| Localizar XSD de anulación en el repo (`xsd/` y raíz) | **No existe.** La carpeta `xsd/` solo tiene `e-CF 31/32/33/34/47 v.1.0.xsd`. |
+| Localizar XSD de anulación en el repo (`xsd/` y raíz) | **Resuelto 2026-08-07:** descargado el XSD oficial `ANECF v.1.0` de la página de documentación e-CF de la DGII y guardado en `xsd/ANECF v.1.0.xsd`. |
 | Página de ayuda oficial: `https://ecf.dgii.gov.do/testecf/anulacionrangos/help/index.html` | Devuelve solo el título "FE Anulación de Rangos API" (SPA con JS, sin contenido útil). |
 | Swagger del servicio: `https://ecf.dgii.gov.do/testecf/anulacionrangos/swagger/docs/v1` | **Transport error.** No accesible. |
 | Glob `**/*.{xsd,wsdl}` en el workspace | Sin resultados. |
 
-**Incógnita pendiente (no bloqueante):** el **nombre del elemento raíz** del XML de
-anulación no está confirmado por fuente oficial accesible (candidato probable:
-`AnulacionRango`, acorde al nombre del servicio/endpoint). Al implementar el builder,
-dejar el nombre raíz claramente identificado y fácil de ajustar.
+**Incógnita resuelta 2026-08-07:** el XSD oficial `ANECF v.1.0` confirma el
+elemento raíz **`ANECF`** (no `AnulacionRango`), `Version` = `"1.0"`, el wrapper
+`<Secuencias>` dentro de `TablaRangoSecuenciasAnuladaseNCF`, y un `<xs:any>`
+final (slot del `<Signature>`). El builder ya fue corregido y valida contra el XSD
+(`validate_anulacion`).
 
 ---
 

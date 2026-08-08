@@ -4,30 +4,38 @@ Solicitud de anulación de rangos de e-NCF no usados (Anulación de Rangos DGII)
 Endpoint DGII: POST `anulacionrangos/api/operaciones/anularrango`
 (Ver `NOTES.md` — Contrato: XML firmado vía multipart + Bearer token).
 
-Estructura del XML (ortografía exacta de DGII, con acentos; fuente: PDF
-"Formato Anulación de e-NCF v1.0" y repo de referencia victors1681/dgii-ecf):
+Estructura del XML (ortografía exacta de DGII, con acentos; fuente: XSD
+oficial "ANECF v.1.0" de la página de documentación e-CF de la DGII):
 
-  <Encabezado>
-    <Version>1.00</Version>
-    <RncEmisor>...</RncEmisor>
-    <CantidadeNCFAnulados>N</CantidadeNCFAnulados>
-    <FechaHoraAnulacioneNCF>dd-MM-AAAA HH:mm:ss</FechaHoraAnulacioneNCF>
-  </Encabezado>
-  <DetalleAnulacion>                      <!-- hasta 10 <Anulacion> -->
-    <Anulacion>
-      <NoLinea>1</NoLinea>
-      <TipoeCF>31</TipoeCF>
-      <TablaRangoSecuenciasAnuladaseNCF>
-        <SecuenciaeNCFDesde>E310000000001</SecuenciaeNCFDesde>
-        <SecuenciaeNCFHasta>E310000000005</SecuenciaeNCFHasta>
-      </TablaRangoSecuenciasAnuladaseNCF>
-      <CantidadeNCFAnulados>5</CantidadeNCFAnulados>
-    </Anulacion>
-  </DetalleAnulacion>
+  <ANECF>
+    <Encabezado>
+      <Version>1.0</Version>
+      <RncEmisor>...</RncEmisor>
+      <CantidadeNCFAnulados>N</CantidadeNCFAnulados>
+      <FechaHoraAnulacioneNCF>dd-MM-AAAA HH:mm:ss</FechaHoraAnulacioneNCF>
+    </Encabezado>
+    <DetalleAnulacion>                      <!-- hasta 10 <Anulacion> -->
+      <Anulacion>
+        <NoLinea>1</NoLinea>
+        <TipoeCF>31</TipoeCF>
+        <TablaRangoSecuenciasAnuladaseNCF>
+          <Secuencias>
+            <SecuenciaeNCFDesde>E310000000001</SecuenciaeNCFDesde>
+            <SecuenciaeNCFHasta>E310000000005</SecuenciaeNCFHasta>
+          </Secuencias>
+        </TablaRangoSecuenciasAnuladaseNCF>
+        <CantidadeNCFAnulados>5</CantidadeNCFAnulados>
+      </Anulacion>
+    </DetalleAnulacion>
+  </ANECF>
 
-NOTA: el nombre del elemento raíz no está confirmado por fuente oficial
-accesible. Candidato probable: `AnulacionRango` (acorde al servicio/endpoint).
-Se deja en la constante ANULACION_ROOT_ELEMENT para ajustarlo en un solo lugar.
+Detalles del XSD "ANECF v.1.0":
+- Elemento raíz: `ANECF` (confirmado por el XSD oficial).
+- `Version` = "1.0" (enumeración exacta del XSD).
+- `SecuenciaeNCFDesde`/`SecuenciaeNCFHasta` van dentro de `<Secuencias>`
+  (el XSD permite hasta 10000 bloques <Secuencias> por <Anulacion>).
+- Tras <DetalleAnulacion> el XSD declara un <xs:any processContents="skip">
+  (slot del <Signature> XMLDSIG que añade `ecf_signing.sign_ecf`).
 
 Este XML se firma con `ecf_signing.sign_ecf(..., inject_fecha_hora_firma=False)`
 (el bloque Encabezado ya lleva su propia fecha en FechaHoraAnulacioneNCF).
@@ -39,8 +47,8 @@ from lxml import etree
 
 from .exceptions import ECFMissingFieldError
 
-# Nombre del elemento raíz — NO confirmado por fuente oficial. Ajustar aquí.
-ANULACION_ROOT_ELEMENT = "AnulacionRango"
+# Nombre del elemento raíz — confirmado por el XSD oficial "ANECF v.1.0".
+ANULACION_ROOT_ELEMENT = "ANECF"
 
 # Tipos de e-NCF anulables vía este servicio (según catálogo DGII).
 TIPOS_ANULABLES = {31, 32, 33, 34, 41, 43, 44, 45, 47}
@@ -141,7 +149,7 @@ def build_solicitud_anulacion_xml(solicitud: SolicitudAnulacion) -> etree._Eleme
 
     root = etree.Element(ANULACION_ROOT_ELEMENT)
     enc = etree.SubElement(root, "Encabezado")
-    etree.SubElement(enc, "Version").text = "1.00"
+    etree.SubElement(enc, "Version").text = "1.0"
     etree.SubElement(enc, "RncEmisor").text = solicitud.rnc_emisor
     total = sum(a.cantidad for a in solicitud.anulaciones)
     etree.SubElement(enc, "CantidadeNCFAnulados").text = str(total)
@@ -155,8 +163,9 @@ def build_solicitud_anulacion_xml(solicitud: SolicitudAnulacion) -> etree._Eleme
         etree.SubElement(anul, "NoLinea").text = str(a.no_linea)
         etree.SubElement(anul, "TipoeCF").text = str(a.tipo_ecf)
         tabla = etree.SubElement(anul, "TablaRangoSecuenciasAnuladaseNCF")
-        etree.SubElement(tabla, "SecuenciaeNCFDesde").text = a.secuencia_desde
-        etree.SubElement(tabla, "SecuenciaeNCFHasta").text = a.secuencia_hasta
+        secuencias = etree.SubElement(tabla, "Secuencias")
+        etree.SubElement(secuencias, "SecuenciaeNCFDesde").text = a.secuencia_desde
+        etree.SubElement(secuencias, "SecuenciaeNCFHasta").text = a.secuencia_hasta
         etree.SubElement(anul, "CantidadeNCFAnulados").text = str(a.cantidad)
 
     return root
