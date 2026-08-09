@@ -174,10 +174,16 @@ def build_solicitud_anulacion_xml(solicitud: SolicitudAnulacion) -> etree._Eleme
 def solicitud_anulacion_to_xml(solicitud: SolicitudAnulacion) -> bytes:
     """Construye y serializa la solicitud de anulación. Devuelve XML en bytes.
 
+    Valida el resultado contra el XSD oficial ANECF v.1.0 antes de
+    serializar (lanza ECFValidationError si no cumple el esquema).
+
     El resultado NO está firmado; firmar con
     `ecf_signing.sign_ecf(xml_bytes, p12, password, inject_fecha_hora_firma=False)`.
     """
+    from .validator import validate_anulacion
+
     root = build_solicitud_anulacion_xml(solicitud)
+    validate_anulacion(root)
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
 
 

@@ -176,12 +176,12 @@ class ContingenciaBuildTests(TestCase):
         UserProfile.objects.create(user=self.user, tenant=self.tenant, rol="emisor")
         self.client.force_authenticate(user=self.user)
         self.base_payload = {
-            "encf": "B010000000001",
+            "encf": "E320000000001",
             "tipo_ingresos": "01",
             "tipo_pago": 1,
             "fecha_emision": "11-07-2026",
             "emisor": {
-                "rnc_emisor": "101234567",
+                "rnc_emisor": "101010632",
                 "razon_social_emisor": "Test Corp",
                 "direccion_emisor": "Calle 1",
                 "fecha_emision": "11-07-2026",

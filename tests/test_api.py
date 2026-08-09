@@ -316,12 +316,12 @@ class BuildXMLTests(APITestCase):
         self.tenant = Tenant.objects.create(rnc="101234567", razon_social="Test")
         UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
         self.base_payload = {
-            "encf": "B010000000001",
+            "encf": "E320000000001",
             "tipo_ingresos": "01",
             "tipo_pago": 1,
             "fecha_emision": "11-07-2026",
             "emisor": {
-                "rnc_emisor": "101234567",
+                "rnc_emisor": "101010632",
                 "razon_social_emisor": "Test Corp",
                 "direccion_emisor": "Calle 1",
                 "fecha_emision": "11-07-2026",
@@ -340,7 +340,7 @@ class BuildXMLTests(APITestCase):
         }
 
     def test_build_ecf32(self):
-        payload = {**self.base_payload, "encf": "B010000000001"}
+        payload = {**self.base_payload, "encf": "E320000000001"}
         resp = self.client.post("/api/build/32/", payload, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("<ECF>", resp.data["xml"])
@@ -349,10 +349,10 @@ class BuildXMLTests(APITestCase):
     def test_build_ecf31_requires_fecha_venc(self):
         payload = {
             **self.base_payload,
-            "encf": "B010000000001",
+            "encf": "E310000000001",
             "fecha_vencimiento_secuencia": "11-07-2026",
             "comprador": {
-                "rnc_comprador": "101111111",
+                "rnc_comprador": "10433218194",
                 "razon_social_comprador": "Comprador Test",
             },
         }
@@ -362,14 +362,14 @@ class BuildXMLTests(APITestCase):
 
     def test_build_ecf33_with_referencia(self):
         payload = {
-            "encf": "B010000000001",
+            "encf": "E330000000001",
             "fecha_vencimiento_secuencia": "11-07-2026",
             "fecha_emision": "11-07-2026",
             "emisor": self.base_payload["emisor"],
             "totales": self.base_payload["totales"],
             "items": self.base_payload["items"],
             "informacion_referencia": {
-                "ncf_modificado": "B010000000001",
+                "ncf_modificado": "E330000000001",
                 "fecha_ncf_modificado": "10-07-2026",
                 "codigo_modificacion": 3,
             },
@@ -380,14 +380,14 @@ class BuildXMLTests(APITestCase):
 
     def test_build_ecf34_with_referencia(self):
         payload = {
-            "encf": "B010000000001",
+            "encf": "E340000000001",
             "indicador_nota_credito": 0,
             "fecha_emision": "11-07-2026",
             "emisor": self.base_payload["emisor"],
             "totales": self.base_payload["totales"],
             "items": self.base_payload["items"],
             "informacion_referencia": {
-                "ncf_modificado": "B010000000001",
+                "ncf_modificado": "E340000000001",
                 "fecha_ncf_modificado": "10-07-2026",
                 "codigo_modificacion": 3,
             },
@@ -428,19 +428,19 @@ class FullLifecycleTests(APITestCase):
 
     def test_build_and_sign(self):
         build_payload = {
-            "encf": "B010000000001",
+            "encf": "E310000000001",
             "tipo_ingresos": "01",
             "tipo_pago": 1,
             "fecha_vencimiento_secuencia": "11-07-2026",
             "fecha_emision": "11-07-2026",
             "emisor": {
-                "rnc_emisor": "101234567",
+                "rnc_emisor": "101010632",
                 "razon_social_emisor": "Test Corp",
                 "direccion_emisor": "Calle 1",
                 "fecha_emision": "11-07-2026",
             },
             "comprador": {
-                "rnc_comprador": "101111111",
+                "rnc_comprador": "10433218194",
                 "razon_social_comprador": "Comprador Test",
             },
             "totales": {"monto_total": "1180.00"},
@@ -464,7 +464,7 @@ class FullLifecycleTests(APITestCase):
         doc_resp = self.client.post("/api/documentos/", {
             "tenant": self.tenant.pk,
             "tipo_documento": 31,
-            "encf": "B010000000001",
+            "encf": "E310000000001",
             "fecha_emision": date.today().isoformat(),
         }, format="json")
         self.assertEqual(doc_resp.status_code, status.HTTP_201_CREATED)

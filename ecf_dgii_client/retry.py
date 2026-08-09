@@ -2,11 +2,13 @@
 Retry with exponential backoff for DGII HTTP calls.
 
 Strategy:
-- Max 3 retries for temporary errors (timeout, 5xx, network)
+- Max 3 retries for safe-to-repeat temporary errors (connection, 5xx, 429, GET queries)
 - Exponential backoff: 1s, 2s, 4s with ±20% jitter
-- Respect Retry-After header from DGII (503 responses)
+- Respect Retry-After header from DGII (429/503 responses)
 - NO retry for permanent errors (4xx business logic, cert errors)
-- NO retry for authentication (seed/token) — these fail fast
+- NO retry on TIMEOUT of submit/anular (resultado incierto — evita duplicados;
+  el documento queda pendiente de verificación)
+- NO retry for authentication failures (seed rejected, cert not authorized)
 """
 import logging
 import random
@@ -22,15 +24,25 @@ JITTER = 0.2
 
 
 def is_retryable(exception):
-    """Determine if an exception is retryable."""
+    """Determine if an exception is retryable.
+
+    Regla crítica anti-duplicados: un TIMEOUT al ENVIAR un e-CF nunca es
+    reintentable (la DGII pudo haber recibido el documento). Solo se
+    reintentan errores donde es seguro repetir:
+    - Errores de conexión (ConnectError): el request nunca llegó a la DGII.
+    - 5xx / 429 (TemporaryDGIIError): la DGII respondió con error temporal.
+    - GETs de consulta (idempotentes).
+    """
     from .exceptions import (
         DGIIClientError, SeedSignError, CertificateNotAuthorizedError,
-        ECFRejectionError, PermanentRejectionError
+        ECFRejectionError, PermanentRejectionError, ECFSubmitTimeoutError,
     )
     from httpx import TimeoutException, ConnectError, ConnectTimeout, ReadTimeout, WriteTimeout
 
     if isinstance(exception, (TimeoutException, ConnectError, ConnectTimeout, ReadTimeout, WriteTimeout)):
         return True
+    if isinstance(exception, ECFSubmitTimeoutError):
+        return False  # resultado incierto — reintentar podría duplicar
     if isinstance(exception, PermanentRejectionError):
         return False
     if isinstance(exception, ECFRejectionError):

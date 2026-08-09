@@ -92,6 +92,8 @@ class EstadoDocumento(models.TextChoices):
     BORRADOR → EN_CONTINGENCIA → ENVIADO → ACEPTADO → ANULADO
                                           → RECHAZADO
                                           → OBSERVADO
+    FIRMADO → PENDIENTE_VERIFICAR  (timeout incierto al enviar)
+    PENDIENTE_VERIFICAR → ENVIADO / ACEPTADO / RECHAZADO / FIRMADO
     """
     BORRADOR = "borrador", "Borrador"
     FIRMADO = "firmado", "Firmado"
@@ -101,6 +103,7 @@ class EstadoDocumento(models.TextChoices):
     EN_CONTINGENCIA = "en_contingencia", "En Contingencia"
     OBSERVADO = "observado", "Observado"
     ANULADO = "anulado", "Anulado"
+    PENDIENTE_VERIFICAR = "pendiente_verificar", "Pendiente de verificación"
 
 
 class EstadoCertificado(models.TextChoices):
@@ -134,8 +137,9 @@ class Tenant(models.Model):
     correo = models.EmailField(blank=True, default="")
     ambiente = models.IntegerField(
         choices=AmbienteDGII.choices,
-        default=AmbienteDGII.PRODUCCION,
-        help_text="Ambiente DGII: Testecf(1), Certecf(2), eCF(3)",
+        default=AmbienteDGII.TEST,
+        help_text="Ambiente DGII: Testecf(1), Certecf(2), eCF(3). "
+                  "Default TESTECF hasta autorización de producción.",
     )
     # Caché del token de autenticación DGII (obtenido firmando la semilla).
     # Permite que acciones como enviar/consultar-estado no requieran que el
@@ -334,6 +338,7 @@ class DocumentoECF(models.Model):
     BORRADOR → EN_CONTINGENCIA → ENVIADO → ACEPTADO → ANULADO
                                           → RECHAZADO
                                           → OBSERVADO
+    FIRMADO → PENDIENTE_VERIFICAR → ENVIADO / ACEPTADO / RECHAZADO / FIRMADO
 
     Campos de XML:
     - xml_unsigned: XML construido por ecf_builder (sin firmar).
@@ -409,7 +414,12 @@ class DocumentoECF(models.Model):
         ])
 
     def marcar_enviado(self, track_id: str):
-        if self.estado not in (EstadoDocumento.FIRMADO, EstadoDocumento.EN_CONTINGENCIA, EstadoDocumento.RECHAZADO):
+        if self.estado not in (
+            EstadoDocumento.FIRMADO,
+            EstadoDocumento.EN_CONTINGENCIA,
+            EstadoDocumento.RECHAZADO,
+            EstadoDocumento.PENDIENTE_VERIFICAR,
+        ):
             raise ValueError(
                 f"No se puede enviar: estado actual es '{self.get_estado_display()}'."
             )
@@ -419,7 +429,7 @@ class DocumentoECF(models.Model):
         self.save(update_fields=["track_id", "estado", "enviado_en"])
 
     def marcar_aceptado(self, dgii_response: dict | None = None):
-        if self.estado != EstadoDocumento.ENVIADO:
+        if self.estado not in (EstadoDocumento.ENVIADO, EstadoDocumento.PENDIENTE_VERIFICAR):
             raise ValueError(
                 f"No se puede aceptar: estado actual es '{self.get_estado_display()}'."
             )
@@ -429,7 +439,11 @@ class DocumentoECF(models.Model):
         self.save(update_fields=["estado", "aceptado_en", "dgii_response"])
 
     def marcar_rechazado(self, dgii_response: dict | None = None):
-        if self.estado != EstadoDocumento.ENVIADO:
+        if self.estado not in (
+            EstadoDocumento.ENVIADO,
+            EstadoDocumento.PENDIENTE_VERIFICAR,
+            EstadoDocumento.FIRMADO,
+        ):
             raise ValueError(
                 f"No se puede rechazar: estado actual es '{self.get_estado_display()}'."
             )
@@ -437,6 +451,20 @@ class DocumentoECF(models.Model):
         self.rechazado_en = timezone.now()
         self.dgii_response = dgii_response
         self.save(update_fields=["estado", "rechazado_en", "dgii_response"])
+
+    def marcar_pendiente_verificar(self, dgii_response: dict | None = None):
+        """FIRMADO → PENDIENTE_VERIFICAR: el envío hizo timeout con resultado
+        incierto. El documento debe resolverse consultando su estado por
+        RNC+eNCF (query_trackids) o manualmente. NO reintentar a ciegas.
+        """
+        if self.estado != EstadoDocumento.FIRMADO:
+            raise ValueError(
+                f"No se puede marcar pendiente de verificación: estado actual es "
+                f"'{self.get_estado_display()}', se esperaba 'Firmado'."
+            )
+        self.estado = EstadoDocumento.PENDIENTE_VERIFICAR
+        self.dgii_response = dgii_response
+        self.save(update_fields=["estado", "dgii_response"])
 
     def marcar_contingencia(self):
         if self.estado != EstadoDocumento.BORRADOR:
@@ -449,15 +477,16 @@ class DocumentoECF(models.Model):
         self.save(update_fields=["estado", "contingencia_en"])
 
     def marcar_para_reenvio(self):
-        """RECHAZADO → FIRMADO: prepara un documento rechazado para reenvío.
+        """RECHAZADO/PENDIENTE_VERIFICAR → FIRMADO: prepara para reenvío.
 
         El documento vuelve a estado FIRMADO para ser re-firmado y re-enviado.
-        Solo aplica a documentos en estado RECHAZADO.
+        Aplica a documentos rechazados o con envío de resultado incierto.
         """
-        if self.estado != EstadoDocumento.RECHAZADO:
+        if self.estado not in (EstadoDocumento.RECHAZADO, EstadoDocumento.PENDIENTE_VERIFICAR):
             raise ValueError(
                 f"No se puede preparar para reenvío: estado actual es "
-                f"'{self.get_estado_display()}'. Solo documentos rechazados."
+                f"'{self.get_estado_display()}'. Solo documentos rechazados "
+                f"o pendientes de verificación."
             )
         self.estado = EstadoDocumento.FIRMADO
         self.track_id = ""

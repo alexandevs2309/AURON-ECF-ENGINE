@@ -18,6 +18,7 @@ from .audit import log_action
 from .idempotency import check_idempotency, mark_submitted
 from .permissions import IsEmisor, _resolve_profile
 from .serializers import DocumentoECFSerializer, EnviarDocumentoSerializer
+from .views import _token_de
 from .webhooks import dispatch_webhooks
 
 logger = logging.getLogger(__name__)
@@ -104,22 +105,101 @@ class ReenviarDirectoView(APIView):
             return Response(DocumentoECFSerializer(doc).data)
 
         try:
+            from django.db import transaction
             from ecf_dgii_client.client import submit_ecf
             from ecf_dgii_client.rate_limiter import dgii_rate_limit
-            with dgii_rate_limit():
-                result = submit_ecf(bytes(doc.xml_signed), ser.validated_data["token"])
-            track_id = result.get("trackId", result.get("TrackId", ""))
-            doc.marcar_enviado(track_id)
-            doc.dgii_response = result
-            doc.save(update_fields=["dgii_response"])
-            mark_submitted(doc.pk, doc.tenant_id, track_id)
-            dispatch_webhooks(doc, "reenviado")
+            from ecf_dgii_client.exceptions import (
+                ECFRejectionError,
+                PermanentRejectionError,
+                ECFSubmitTimeoutError,
+                TemporaryDGIIError,
+            )
+
+            with transaction.atomic():
+                doc = DocumentoECF.objects.select_for_update().get(
+                    pk=doc.pk, tenant_id=doc.tenant_id,
+                )
+                if doc.estado not in (
+                    EstadoDocumento.RECHAZADO,
+                    EstadoDocumento.FIRMADO,
+                    EstadoDocumento.EN_CONTINGENCIA,
+                ):
+                    return Response(
+                        {"error": f"No se puede reenviar: estado actual es '{doc.get_estado_display()}'."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if not doc.xml_signed:
+                    return Response(
+                        {"error": "El documento no tiene XML firmado para reenviar."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                token = _token_de(request, ser.validated_data, doc)
+                with dgii_rate_limit():
+                    result = submit_ecf(
+                        bytes(doc.xml_signed), token, ambiente=doc.tenant.ambiente,
+                    )
+                track_id = result.get("trackId", result.get("TrackId", ""))
+                doc.marcar_enviado(track_id)
+                doc.dgii_response = result
+                doc.save(update_fields=["dgii_response"])
+        except ECFRejectionError as e:
+            try:
+                doc.marcar_rechazado(dgii_response={
+                    "error": str(e), "contexto": "Reenviar",
+                    "status_code": getattr(e, "status_code", None),
+                    "dgii_code": getattr(e, "dgii_code", None),
+                })
+            except ValueError:
+                pass
+            dispatch_webhooks(doc, "rechazado")
+            return Response(
+                {"error": f"DGII rechazó: {e}", "estado": EstadoDocumento.RECHAZADO},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except PermanentRejectionError as e:
+            try:
+                doc.marcar_rechazado(dgii_response={
+                    "error": str(e), "contexto": "Reenviar",
+                    "status_code": getattr(e, "status_code", None),
+                    "dgii_code": getattr(e, "dgii_code", None),
+                })
+            except ValueError:
+                pass
+            dispatch_webhooks(doc, "rechazado")
+            return Response(
+                {"error": f"DGII rechazó: {e}", "estado": EstadoDocumento.RECHAZADO},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except ECFSubmitTimeoutError as e:
+            try:
+                doc.marcar_pendiente_verificar(dgii_response={"error": str(e)})
+                dispatch_webhooks(doc, "pendiente_verificacion")
+            except ValueError:
+                pass
+            return Response(
+                {
+                    "error": (
+                        "Timeout al reenviar: resultado incierto. El documento "
+                        f"quedó en '{doc.get_estado_display()}'. Consulte su estado "
+                        "antes de reenviar para evitar duplicados."
+                    ),
+                    "estado": EstadoDocumento.PENDIENTE_VERIFICAR,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except TemporaryDGIIError as e:
+            return Response(
+                {"error": f"DGII no disponible (temporal). No se envió: {e}"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         except Exception as e:
             return Response(
                 {"error": f"Error al reenviar a DGII: {e}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        mark_submitted(doc.pk, doc.tenant_id, track_id)
+        dispatch_webhooks(doc, "reenviado")
         log_action(request, "reenviar_directo", "DocumentoECF", doc.pk,
                    changes={"estado": {"old": "rechazado", "new": "enviado"}, "track_id": {"new": track_id}})
         return Response(DocumentoECFSerializer(doc).data)

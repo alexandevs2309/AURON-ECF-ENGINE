@@ -217,6 +217,17 @@ class AnularDocumentoSerializer(serializers.Serializer):
 
 # ── Builder serializers (para construir XML vía API) ────────────────
 
+def _validate_rnc(value, field_name: str) -> None:
+    """Valida RNC/cédula si viene un valor no vacío. Lanza ValidationError."""
+    from ecf_builder.validators import validar_rnc
+    if value is None or str(value).strip() == "":
+        return
+    if not validar_rnc(str(value)):
+        raise serializers.ValidationError(
+            f"{field_name} no es un RNC o cédula dominicana válido."
+        )
+
+
 class ItemSerializer(serializers.Serializer):
     numero_linea = serializers.IntegerField()
     indicador_facturacion = serializers.IntegerField()
@@ -229,6 +240,27 @@ class ItemSerializer(serializers.Serializer):
     unidad_medida = serializers.IntegerField(required=False, default=None)
     descuento_monto = serializers.CharField(max_length=30, required=False, default=None)
     recargo_monto = serializers.CharField(max_length=30, required=False, default=None)
+
+
+class FormaDePagoSerializer(serializers.Serializer):
+    """Forma de pago dentro de TablaFormasPago (IdDoc 31/32/33)."""
+    forma_pago = serializers.IntegerField(help_text="1-8 según catálogo DGII.")
+    monto_pago = serializers.CharField(max_length=30, help_text="Decimal18 (ej. 100.00).")
+
+    def validate_forma_pago(self, value):
+        if not (1 <= value <= 8):
+            raise serializers.ValidationError(
+                "forma_pago debe estar entre 1 y 8 (catálogo DGII)."
+            )
+        return value
+
+    def validate_monto_pago(self, value):
+        from decimal import Decimal, InvalidOperation
+        try:
+            Decimal(str(value))
+        except InvalidOperation:
+            raise serializers.ValidationError("monto_pago debe ser un decimal válido.")
+        return value
 
 
 class ImpuestoAdicionalSerializer(serializers.Serializer):
@@ -263,11 +295,43 @@ class EmisorSerializer(serializers.Serializer):
     provincia = serializers.CharField(max_length=100, required=False, default=None)
     correo_emisor = serializers.EmailField(required=False, default=None)
 
+    def validate_rnc_emisor(self, value):
+        _validate_rnc(value, "rnc_emisor")
+        return value
+
+    def validate_municipio(self, value):
+        from ecf_builder.validators import validar_codigo_dms
+        if not validar_codigo_dms(value):
+            raise serializers.ValidationError(
+                "municipio debe ser un código DMS de 6 dígitos de la DGII "
+                "(ej. 010101 para Santo Domingo de Guzmán)."
+            )
+        return value
+
+    def validate_provincia(self, value):
+        from ecf_builder.validators import validar_codigo_dms
+        if not validar_codigo_dms(value):
+            raise serializers.ValidationError(
+                "provincia debe ser un código DMS de 6 dígitos de la DGII "
+                "(ej. 010000 para Distrito Nacional)."
+            )
+        return value
+
+    def validate_fecha_emision(self, value):
+        from ecf_builder.validators import validar_fecha_dd_mm_yyyy
+        if not validar_fecha_dd_mm_yyyy(value):
+            raise serializers.ValidationError("fecha_emision debe ser DD-MM-YYYY.")
+        return value
+
 
 class CompradorSerializer(serializers.Serializer):
     rnc_comprador = serializers.CharField(max_length=11, required=False, default=None)
     razon_social_comprador = serializers.CharField(max_length=150, required=False, default=None)
     direccion_comprador = serializers.CharField(max_length=200, required=False, default=None)
+
+    def validate_rnc_comprador(self, value):
+        _validate_rnc(value, "rnc_comprador")
+        return value
 
 
 class InformacionReferenciaSerializer(serializers.Serializer):
@@ -282,6 +346,24 @@ class InformacionReferenciaSerializer(serializers.Serializer):
     rnc_otro_contribuyente = serializers.CharField(max_length=11, required=False, default=None)
     razon_modificacion = serializers.CharField(max_length=90, required=False, default=None)
 
+    def validate_rnc_otro_contribuyente(self, value):
+        _validate_rnc(value, "rnc_otro_contribuyente")
+        return value
+
+    def validate_ncf_modificado(self, value):
+        from ecf_builder.validators import validar_encf
+        if not validar_encf(value):
+            raise serializers.ValidationError(
+                "ncf_modificado no tiene formato de e-NCF válido (E + 12 dígitos)."
+            )
+        return value
+
+    def validate_fecha_ncf_modificado(self, value):
+        from ecf_builder.validators import validar_fecha_dd_mm_yyyy
+        if not validar_fecha_dd_mm_yyyy(value):
+            raise serializers.ValidationError("fecha_ncf_modificado debe ser DD-MM-YYYY.")
+        return value
+
 
 class BuildECF31Serializer(serializers.Serializer):
     """Construye un e-CF tipo 31 (Factura de Crédito Fiscal)."""
@@ -293,10 +375,44 @@ class BuildECF31Serializer(serializers.Serializer):
         help_text="DD-MM-YYYY",
     )
     fecha_emision = serializers.CharField(max_length=10, help_text="DD-MM-YYYY")
+    indicador_monto_gravado = serializers.IntegerField(
+        required=False, default=1,
+        help_text="1=montos incluyen ITBIS (todo-incluido), 0=no lo incluyen.",
+    )
     emisor = EmisorSerializer()
     comprador = CompradorSerializer()
     totales = TotalesSerializer()
     items = ItemSerializer(many=True)
+    formas_pago = FormaDePagoSerializer(many=True, required=False)
+
+    def validate_encf(self, value):
+        from ecf_builder.validators import validar_encf
+        if not validar_encf(value, 31):
+            raise serializers.ValidationError(
+                "encf debe tener formato E+31+10 dígitos (E310000000001)."
+            )
+        return value
+
+    def validate_tipo_pago(self, value):
+        if value not in (1, 2, 3):
+            raise serializers.ValidationError(
+                "tipo_pago solo admite 1=Contado, 2=Crédito, 3=Gratuito. "
+                "Para tarjetas/cheques use formas_pago (FormaPago 1-8)."
+            )
+        return value
+
+    def validate_formas_pago(self, value):
+        if value is not None and len(value) > 7:
+            raise serializers.ValidationError(
+                "TablaFormasPago admite máximo 7 formas de pago (XSD DGII)."
+            )
+        return value
+
+    def validate_fecha_vencimiento_secuencia(self, value):
+        from ecf_builder.validators import validar_fecha_dd_mm_yyyy
+        if not validar_fecha_dd_mm_yyyy(value):
+            raise serializers.ValidationError("fecha_vencimiento_secuencia debe ser DD-MM-YYYY.")
+        return value
 
 
 class BuildECF32Serializer(serializers.Serializer):
@@ -305,10 +421,38 @@ class BuildECF32Serializer(serializers.Serializer):
     tipo_ingresos = serializers.CharField(max_length=2)
     tipo_pago = serializers.IntegerField()
     fecha_emision = serializers.CharField(max_length=10, help_text="DD-MM-YYYY")
+    indicador_monto_gravado = serializers.IntegerField(
+        required=False, default=1,
+        help_text="1=montos incluyen ITBIS (todo-incluido), 0=no lo incluyen.",
+    )
     emisor = EmisorSerializer()
     comprador = CompradorSerializer()
     totales = TotalesSerializer()
     items = ItemSerializer(many=True)
+    formas_pago = FormaDePagoSerializer(many=True, required=False)
+
+    def validate_encf(self, value):
+        from ecf_builder.validators import validar_encf
+        if not validar_encf(value, 32):
+            raise serializers.ValidationError(
+                "encf debe tener formato E+32+10 dígitos (E320000000001)."
+            )
+        return value
+
+    def validate_tipo_pago(self, value):
+        if value not in (1, 2, 3):
+            raise serializers.ValidationError(
+                "tipo_pago solo admite 1=Contado, 2=Crédito, 3=Gratuito. "
+                "Para tarjetas/cheques use formas_pago (FormaPago 1-8)."
+            )
+        return value
+
+    def validate_formas_pago(self, value):
+        if value is not None and len(value) > 7:
+            raise serializers.ValidationError(
+                "TablaFormasPago admite máximo 7 formas de pago (XSD DGII)."
+            )
+        return value
 
 
 class BuildECF33Serializer(serializers.Serializer):
@@ -316,10 +460,30 @@ class BuildECF33Serializer(serializers.Serializer):
     encf = serializers.CharField(max_length=13)
     fecha_vencimiento_secuencia = serializers.CharField(max_length=10)
     fecha_emision = serializers.CharField(max_length=10, help_text="DD-MM-YYYY")
+    indicador_monto_gravado = serializers.IntegerField(
+        required=False, default=1,
+        help_text="1=montos incluyen ITBIS (todo-incluido), 0=no lo incluyen.",
+    )
     emisor = EmisorSerializer()
     totales = TotalesSerializer()
     items = ItemSerializer(many=True)
     informacion_referencia = InformacionReferenciaSerializer()
+    formas_pago = FormaDePagoSerializer(many=True, required=False)
+
+    def validate_encf(self, value):
+        from ecf_builder.validators import validar_encf
+        if not validar_encf(value, 33):
+            raise serializers.ValidationError(
+                "encf debe tener formato E+33+10 dígitos (E330000000001)."
+            )
+        return value
+
+    def validate_formas_pago(self, value):
+        if value is not None and len(value) > 7:
+            raise serializers.ValidationError(
+                "TablaFormasPago admite máximo 7 formas de pago (XSD DGII)."
+            )
+        return value
 
 
 class BuildECF34Serializer(serializers.Serializer):
@@ -327,10 +491,22 @@ class BuildECF34Serializer(serializers.Serializer):
     encf = serializers.CharField(max_length=13)
     indicador_nota_credito = serializers.IntegerField()
     fecha_emision = serializers.CharField(max_length=10, help_text="DD-MM-YYYY")
+    indicador_monto_gravado = serializers.IntegerField(
+        required=False, default=1,
+        help_text="1=montos incluyen ITBIS (todo-incluido), 0=no lo incluyen.",
+    )
     emisor = EmisorSerializer()
     totales = TotalesSerializer()
     items = ItemSerializer(many=True)
     informacion_referencia = InformacionReferenciaSerializer()
+
+    def validate_encf(self, value):
+        from ecf_builder.validators import validar_encf
+        if not validar_encf(value, 34):
+            raise serializers.ValidationError(
+                "encf debe tener formato E+34+10 dígitos (E340000000001)."
+            )
+        return value
 
 
 # ── RFCE ─────────────────────────────────────────────────────────────
@@ -341,6 +517,46 @@ class RFCEDocumentoSerializer(serializers.Serializer):
         required=False, allow_blank=True, default="",
         help_text="Token de autenticación de la DGII (opcional, se auto-obtiene).",
     )
+
+
+# ── Anulación de rangos de e-NCF (servicio ANECF DGII) ───────────────
+
+class RangoAnulacionSerializer(serializers.Serializer):
+    """Un rango de e-NCF consecutivos (del mismo tipo) a anular."""
+    tipo_ecf = serializers.IntegerField(
+        help_text="Tipo e-CF de los e-NCF a anular (31-34, 41, 43-45, 47).",
+    )
+    secuencia_desde = serializers.CharField(
+        max_length=13,
+        help_text="e-NCF inicial (E310000000001) o solo el número de secuencia.",
+    )
+    secuencia_hasta = serializers.CharField(
+        max_length=13,
+        help_text="e-NCF final (E310000000005) o solo el número de secuencia.",
+    )
+    cantidad = serializers.IntegerField(required=False, default=None)
+
+    def validate_tipo_ecf(self, value):
+        from ecf_builder.anulacion import TIPOS_ANULABLES
+        if value not in TIPOS_ANULABLES:
+            raise serializers.ValidationError(
+                f"tipo_ecf {value} no es anulable vía este servicio. Tipos válidos: "
+                f"{sorted(TIPOS_ANULABLES)}."
+            )
+        return value
+
+
+class SolicitudAnulacionSerializer(serializers.Serializer):
+    """Solicitud de anulación de rangos de e-NCF NO usados (ANECF).
+
+    Solo anula e-NCF nunca firmados/enviados. Un e-CF aceptado se anula
+    emitiendo una Nota de Crédito (tipo 34), no con este servicio.
+    """
+    token = serializers.CharField(
+        required=False, allow_blank=True, default="",
+        help_text="Token de autenticación de la DGII (opcional, se auto-obtiene).",
+    )
+    anulaciones = RangoAnulacionSerializer(many=True, help_text="Máximo 10 rangos.")
 
 
 # ── Receptor ────────────────────────────────────────────────────────

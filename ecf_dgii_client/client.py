@@ -12,6 +12,7 @@ Flujo de envío de e-CF:
 3. GET /consultaresultado/api/consultas/estado?trackid=X → estado
 """
 import httpx
+from datetime import datetime
 from lxml import etree
 
 from ecf_signing import sign_ecf
@@ -21,6 +22,7 @@ from .exceptions import (
     SeedSignError,
     CertificateNotAuthorizedError,
     ECFSubmitError,
+    ECFSubmitTimeoutError,
     ECFRejectionError,
     TrackIdQueryError,
     PermanentRejectionError,
@@ -110,11 +112,26 @@ def get_access_token(
         SeedSignError: La DGII rechazó la semilla firmada.
         CertificateNotAuthorizedError: El certificado no es válido para la DGII.
     """
+    token, _ = get_access_token_with_expiry(
+        p12_bytes, password, ambiente=ambiente, timeout=timeout
+    )
+    return token
+
+
+def get_access_token_with_expiry(
+    p12_bytes: bytes,
+    password: str,
+    *,
+    ambiente: int = 1,
+    timeout: float = REQUEST_TIMEOUT,
+) -> tuple[str, datetime | None]:
+    """Como get_access_token, pero además retorna la expiración reportada por
+    la DGII (datetime con timezone, o None si la DGII no la envía).
+    """
     base_url = get_base_url(ambiente)
     seed_xml = _fetch_seed(base_url, timeout)
     signed_xml = _sign_seed(seed_xml, p12_bytes, password)
-    token = _validate_seed(signed_xml, base_url, timeout)
-    return token
+    return _validate_seed(signed_xml, base_url, timeout)
 
 
 @retry_dgii()
@@ -152,8 +169,8 @@ def _sign_seed(seed_xml: bytes, p12_bytes: bytes, password: str) -> bytes:
 
 
 @retry_dgii()
-def _validate_seed(signed_xml: bytes, base_url: str, timeout: float) -> str:
-    """Paso 3: envía la semilla firmada y obtiene el token."""
+def _validate_seed(signed_xml: bytes, base_url: str, timeout: float) -> tuple[str, datetime | None]:
+    """Paso 3: envía la semilla firmada y obtiene el token y su expiración."""
     url = f"{base_url}{VALIDATE_ENDPOINT}"
     try:
         resp = httpx.post(
@@ -177,36 +194,80 @@ def _validate_seed(signed_xml: bytes, base_url: str, timeout: float) -> str:
             f"HTTP {resp.status_code} al validar semilla: {resp.text[:300]}"
         )
 
-    return _extract_token(resp)
+    return _extract_token_data(resp)
 
 
-def _extract_token(resp: httpx.Response) -> str:
-    """Extrae el token de la respuesta de la DGII."""
+def _extract_token_data(resp: httpx.Response) -> tuple[str, datetime | None]:
+    """Extrae (token, expiración) de la respuesta de validarsemilla.
+
+    La DGII responde {token, expira} (ISO 8601 o epoch). Si no envía
+    expira, se retorna None y el caller usa su fallback.
+    """
     content_type = resp.headers.get("content-type", "")
+    expira = None
 
     if "json" in content_type:
         data = resp.json()
         if isinstance(data, dict):
+            token = None
             for key in ("token", "Token", "access_token", "accessToken"):
                 if key in data:
-                    return str(data[key])
-        raise SeedSignError(f"Token no encontrado en respuesta JSON: {data}")
+                    token = str(data[key])
+                    break
+            if token is None:
+                raise SeedSignError(f"Token no encontrado en respuesta JSON: {data}")
+            for key in ("expira", "expire", "expires", "expiration", "exp"):
+                if key in data:
+                    expira = _parse_expira(data[key])
+                    break
+            return token, expira
+        raise SeedSignError(f"Respuesta de validarsemilla inesperada: {data}")
 
     if "xml" in content_type or resp.content.startswith(b"<"):
         root = etree.fromstring(resp.content, parser=_safe_parser())
+        token = None
         for tag in ("token", "Token", "accessToken"):
             el = root.find(tag)
             if el is not None and el.text:
-                return el.text
-        raise SeedSignError(
-            f"Token no encontrado en respuesta XML: {etree.tostring(root, encoding='unicode')[:300]}"
-        )
+                token = el.text
+                break
+        if token is None:
+            raise SeedSignError(
+                f"Token no encontrado en respuesta XML: {etree.tostring(root, encoding='unicode')[:300]}"
+            )
+        for tag in ("expira", "expire", "expires", "expiration"):
+            el = root.find(tag)
+            if el is not None and el.text:
+                expira = _parse_expira(el.text)
+                break
+        return token, expira
 
     text = resp.text.strip()
     if text:
-        return text
+        return text, None
 
     raise SeedSignError(f"Respuesta vacía de la DGII (status {resp.status_code})")
+
+
+def _parse_expira(value) -> datetime | None:
+    """Parsea la expiración del token DGII (ISO 8601, epoch o fecha simple)."""
+    from datetime import datetime, timezone
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+    if isinstance(value, str):
+        value = value.strip()
+        if value.isdigit():
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f"):
+            try:
+                dt = datetime.strptime(value, fmt)
+            except ValueError:
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+    return None
 
 
 @retry_dgii()
@@ -230,12 +291,13 @@ def submit_ecf(
         dict con {trackId, error, mensaje} de la respuesta.
 
     Raises:
-        ECFSubmitError: Error de red o HTTP al enviar.
+        ECFSubmitTimeoutError: Timeout — resultado INCIERTO, NO reintentar.
+        TemporaryDGIIError: Error transitorio (red/5xx/429) — seguro reintentar.
         ECFRejectionError: La DGII rechazó el e-CF.
     """
     base_url = get_base_url(ambiente)
     url = f"{base_url}{RECEIVE_ECF_ENDPOINT}"
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.post(
@@ -246,13 +308,18 @@ def submit_ecf(
             follow_redirects=True,
         )
     except httpx.TimeoutException as exc:
-        raise ECFSubmitError(f"Timeout al enviar e-CF: {exc}") from exc
+        raise ECFSubmitTimeoutError(
+            f"Timeout al enviar e-CF: {exc} — resultado incierto, no reintentar."
+        ) from exc
     except httpx.RequestError as exc:
-        raise ECFSubmitError(f"Error de red al enviar e-CF: {exc}") from exc
+        raise TemporaryDGIIError(
+            f"Error de red al enviar e-CF: {exc} — el request no llegó a la DGII."
+        ) from exc
 
     if resp.status_code >= 500:
-        raise ECFSubmitError(
-            f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}"
+        raise TemporaryDGIIError(
+            f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
     if resp.status_code == 429:
         # Rate limited by DGII - temporary, retryable
@@ -262,7 +329,10 @@ def submit_ecf(
             retry_after=retry_after,
             status_code=429,
         )
-    if resp.status_code not in (200, 201, 400):
+    if resp.status_code == 400:
+        # Rechazo de negocio de la DGII (permanente, no reintentable).
+        return _parse_response(resp, ECFRejectionError)
+    if resp.status_code not in (200, 201):
         raise PermanentRejectionError(
             f"HTTP {resp.status_code} al enviar e-CF: {resp.text[:300]}",
             status_code=resp.status_code,
@@ -297,12 +367,13 @@ def anular_ecf(
         dict con la respuesta {rnc, codigo, nombre, mensajes}.
 
     Raises:
-        ECFSubmitError: Error de red o HTTP.
+        ECFSubmitTimeoutError: Timeout — resultado INCIERTO, NO reintentar.
+        TemporaryDGIIError: Error transitorio (red/5xx/429) — seguro reintentar.
         ECFRejectionError: La DGII rechazó la anulación.
     """
     base_url = get_base_url(ambiente)
     url = f"{base_url}{ANULAR_ENDPOINT}"
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.post(
@@ -313,13 +384,18 @@ def anular_ecf(
             follow_redirects=True,
         )
     except httpx.TimeoutException as exc:
-        raise ECFSubmitError(f"Timeout al anular e-CF: {exc}") from exc
+        raise ECFSubmitTimeoutError(
+            f"Timeout al anular e-CF: {exc} — resultado incierto, no reintentar."
+        ) from exc
     except httpx.RequestError as exc:
-        raise ECFSubmitError(f"Error de red al anular e-CF: {exc}") from exc
+        raise TemporaryDGIIError(
+            f"Error de red al anular e-CF: {exc} — el request no llegó a la DGII."
+        ) from exc
 
     if resp.status_code >= 500:
-        raise ECFSubmitError(
-            f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}"
+        raise TemporaryDGIIError(
+            f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
     if resp.status_code == 429:
         retry_after = resp.headers.get("Retry-After")
@@ -328,7 +404,9 @@ def anular_ecf(
             retry_after=retry_after,
             status_code=429,
         )
-    if resp.status_code not in (200, 201, 400):
+    if resp.status_code == 400:
+        return _parse_response(resp, ECFRejectionError)
+    if resp.status_code not in (200, 201):
         raise PermanentRejectionError(
             f"HTTP {resp.status_code} al anular e-CF: {resp.text[:300]}",
             status_code=resp.status_code,
@@ -364,7 +442,7 @@ def query_result_by_trackid(
     base_url = get_base_url(ambiente)
     url = f"{base_url}{QUERY_RESULT_ENDPOINT}"
     params = {"trackid": track_id}
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.get(
@@ -412,7 +490,7 @@ def query_trackids(
     base_url = get_base_url(ambiente)
     url = f"{base_url}{QUERY_TRACKIDS_ENDPOINT}"
     params = {"rncemisor": rnc_emisor, "encf": encf}
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.get(
@@ -474,7 +552,7 @@ def query_status(
     if codigo_seguridad:
         params["codigoseguridad"] = codigo_seguridad
 
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.get(
@@ -517,12 +595,13 @@ def submit_rfce(
         dict con {codigo, estado, mensajes, encf, secuenciaUtilizada}.
 
     Raises:
-        ECFSubmitError: Error de red o HTTP.
+        ECFSubmitTimeoutError: Timeout — resultado INCIERTO, NO reintentar.
+        TemporaryDGIIError: Error transitorio (red/5xx/429) — seguro reintentar.
         ECFRejectionError: La DGII rechazó el RFCE.
     """
     rfce_base = get_rfce_base_url(ambiente)
     url = f"{rfce_base}{RFCE_ENDPOINT}"
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.post(
@@ -533,13 +612,18 @@ def submit_rfce(
             follow_redirects=True,
         )
     except httpx.TimeoutException as exc:
-        raise ECFSubmitError(f"Timeout al enviar RFCE: {exc}") from exc
+        raise ECFSubmitTimeoutError(
+            f"Timeout al enviar RFCE: {exc} — resultado incierto, no reintentar."
+        ) from exc
     except httpx.RequestError as exc:
-        raise ECFSubmitError(f"Error de red al enviar RFCE: {exc}") from exc
+        raise TemporaryDGIIError(
+            f"Error de red al enviar RFCE: {exc} — el request no llegó a la DGII."
+        ) from exc
 
     if resp.status_code >= 500:
-        raise ECFSubmitError(
-            f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}"
+        raise TemporaryDGIIError(
+            f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
     if resp.status_code == 429:
         retry_after = resp.headers.get("Retry-After")
@@ -548,7 +632,9 @@ def submit_rfce(
             retry_after=retry_after,
             status_code=429,
         )
-    if resp.status_code not in (200, 201, 400):
+    if resp.status_code == 400:
+        return _parse_response(resp, ECFRejectionError)
+    if resp.status_code not in (200, 201):
         raise PermanentRejectionError(
             f"HTTP {resp.status_code} al enviar RFCE: {resp.text[:300]}",
             status_code=resp.status_code,
@@ -587,7 +673,8 @@ def submit_arecf(
         dict con la respuesta del emisor (p. ej. {estado, mensaje}).
 
     Raises:
-        ECFSubmitError: Error de red o HTTP.
+        ECFSubmitTimeoutError: Timeout — resultado INCIERTO, NO reintentar.
+        TemporaryDGIIError: Error transitorio (red/5xx/429) — seguro reintentar.
         ECFRejectionError: El emisor rechazó el acuse.
     """
     if url_receptor:
@@ -601,7 +688,7 @@ def submit_arecf(
                 "El envío de ARECF requiere la URL de recepción del emisor "
                 "(url_receptor) fuera del ambiente de pre-certificación."
             )
-    headers = {"Authorization": f"bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     try:
         resp = httpx.post(
@@ -612,13 +699,18 @@ def submit_arecf(
             follow_redirects=True,
         )
     except httpx.TimeoutException as exc:
-        raise ECFSubmitError(f"Timeout al enviar ARECF: {exc}") from exc
+        raise ECFSubmitTimeoutError(
+            f"Timeout al enviar ARECF: {exc} — resultado incierto, no reintentar."
+        ) from exc
     except httpx.RequestError as exc:
-        raise ECFSubmitError(f"Error de red al enviar ARECF: {exc}") from exc
+        raise TemporaryDGIIError(
+            f"Error de red al enviar ARECF: {exc} — el request no llegó al emisor."
+        ) from exc
 
     if resp.status_code >= 500:
-        raise ECFSubmitError(
-            f"HTTP {resp.status_code} al enviar ARECF: {resp.text[:300]}"
+        raise TemporaryDGIIError(
+            f"HTTP {resp.status_code} al enviar ARECF: {resp.text[:300]}",
+            status_code=resp.status_code,
         )
     if resp.status_code == 429:
         retry_after = resp.headers.get("Retry-After")
@@ -627,7 +719,9 @@ def submit_arecf(
             retry_after=retry_after,
             status_code=429,
         )
-    if resp.status_code not in (200, 201, 400):
+    if resp.status_code == 400:
+        return _parse_response(resp, ECFRejectionError)
+    if resp.status_code not in (200, 201):
         raise PermanentRejectionError(
             f"HTTP {resp.status_code} al enviar ARECF: {resp.text[:300]}",
             status_code=resp.status_code,
@@ -636,31 +730,76 @@ def submit_arecf(
     return _parse_response(resp, ECFRejectionError)
 
 
+def _raise_dgii_error(error_cls: type, message: str, resp: httpx.Response, data) -> None:
+    """Crea y lanza una excepción DGII adjuntando status_code y dgii_code."""
+    err = error_cls(message)
+    err.status_code = getattr(err, "status_code", None) or resp.status_code
+    err.dgii_code = getattr(err, "dgii_code", None)
+    if isinstance(data, dict) and err.dgii_code is None:
+        err.dgii_code = data.get("codigo") or data.get("Codigo")
+    raise err
+
+
 def _parse_response(resp: httpx.Response, error_cls: type) -> dict:
-    """Parsea la respuesta JSON o XML de la DGII en un dict."""
+    """Parsea la respuesta JSON o XML de la DGII en un dict.
+
+    Un status code >= 400 SIEMPRE lanza error_cls (la DGII rechazó el
+    documento). Nunca devuelve un dict en un error HTTP: antes el motor
+    marcaba el documento como ENVIADO con track_id vacío al recibir un
+    400 con JSON de formato no reconocido.
+    """
     content_type = resp.headers.get("content-type", "")
 
     if "json" in content_type:
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+
+        if resp.status_code >= 400:
+            msg = f"DGII (HTTP {resp.status_code})"
+            if isinstance(data, dict):
+                if data.get("mensaje"):
+                    msg += f": {data['mensaje']}"
+                elif data.get("error"):
+                    msg += f": {data['error']}"
+                elif data.get("mensajes"):
+                    msg += f": {data['mensajes'][0].get('valor', data['mensajes'][0])}"
+            elif data is not None:
+                msg += f": {data}"
+            else:
+                msg += f": {resp.text[:300]}"
+            _raise_dgii_error(error_cls, msg, resp, data)
+
         if isinstance(data, dict):
             if "error" in data and data.get("error"):
-                raise error_cls(f"DGII: {data.get('mensaje', data['error'])}")
-            if "mensaje" in data and isinstance(data["mensaje"], str) and resp.status_code == 400:
-                raise error_cls(f"DGII: {data['mensaje']}")
-            if data.get("codigo") == 2:
+                _raise_dgii_error(
+                    error_cls, f"DGII: {data.get('mensaje', data['error'])}", resp, data
+                )
+            if data.get("codigo") == 2 or data.get("Codigo") == 2:
                 msgs = data.get("mensajes", [])
                 detail = msgs[0].get("valor", "") if msgs else data.get("estado", "")
-                raise error_cls(f"DGII rechazó: {detail}")
+                _raise_dgii_error(error_cls, f"DGII rechazó: {detail}", resp, data)
             return data
-        raise error_cls(f"Respuesta inesperada de DGII: {data}")
+        _raise_dgii_error(error_cls, f"Respuesta inesperada de DGII: {data}", resp, data)
 
     if "xml" in content_type or resp.content.startswith(b"<"):
         root = etree.fromstring(resp.content, parser=_safe_parser())
         result = {}
         for child in root:
             result[child.tag] = child.text
+        if resp.status_code >= 400:
+            _raise_dgii_error(
+                error_cls,
+                f"DGII (HTTP {resp.status_code}): {etree.tostring(root, encoding='unicode')[:300]}",
+                resp, None,
+            )
         return result
 
+    if resp.status_code >= 400:
+        _raise_dgii_error(
+            error_cls, f"DGII (HTTP {resp.status_code}): {resp.text[:300]}", resp, None,
+        )
     raise error_cls(f"Formato de respuesta no reconocido: {content_type}")
 
 

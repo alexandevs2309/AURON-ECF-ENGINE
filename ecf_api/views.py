@@ -75,6 +75,7 @@ from .serializers import (
     RFCEDocumentoSerializer,
     SalidaContingenciaSerializer,
     SecuenciaNCFSerializer,
+    SolicitudAnulacionSerializer,
     TenantSerializer,
     UserSerializer,
     WebhookSubscriptionSerializer,
@@ -159,7 +160,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
         Emisor, Totales, Item, ImpuestoAdicional,
         Comprador31, Comprador32,
         IdDoc, IdDoc33, IdDoc34,
-        InformacionReferencia,
+        InformacionReferencia, FormaDePago,
     )
 
     if fecha_hora_firma is None:
@@ -171,6 +172,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
     totales_data = data.pop("totales")
     items_data = data.pop("items")
     informacion_ref_data = data.pop("informacion_referencia", None)
+    formas_pago_data = data.pop("formas_pago", None) or []
 
     emisor = Emisor(**emisor_data)
     impuestos_adicionales = totales_data.pop("impuestos_adicionales", None) or []
@@ -180,6 +182,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             ImpuestoAdicional(**ia) for ia in impuestos_adicionales
         ]
     items = [Item(**item) for item in items_data]
+    formas_pago = [FormaDePago(**fp) for fp in formas_pago_data]
 
     if tipo == 31:
         id_doc = IdDoc(
@@ -189,7 +192,9 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             tipo_pago=data["tipo_pago"],
             fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
             indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            indicador_monto_gravado=data.get("indicador_monto_gravado"),
         )
+        id_doc.formas_pago = formas_pago
         comprador = Comprador31(**comprador_data) if comprador_data else Comprador32()
         doc_model = ECF31(
             id_doc=id_doc, emisor=emisor, comprador=comprador,
@@ -204,7 +209,9 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             tipo_pago=data["tipo_pago"],
             fecha_vencimiento_secuencia=data.get("fecha_vencimiento_secuencia"),
             indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            indicador_monto_gravado=data.get("indicador_monto_gravado"),
         )
+        id_doc.formas_pago = formas_pago
         comprador = Comprador32(**comprador_data) if comprador_data else Comprador32()
         doc_model = ECF32(
             id_doc=id_doc, emisor=emisor, comprador=comprador,
@@ -219,7 +226,9 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             encf=data["encf"],
             fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
             indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            indicador_monto_gravado=data.get("indicador_monto_gravado"),
         )
+        id_doc.formas_pago = formas_pago
         doc_model = ECF33(
             id_doc=id_doc, emisor=emisor, totales=totales,
             items=items, informacion_referencia=informacion_ref,
@@ -233,6 +242,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             encf=data["encf"],
             indicador_nota_credito=data["indicador_nota_credito"],
             indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            indicador_monto_gravado=data.get("indicador_monto_gravado"),
         )
         doc_model = ECF34(
             id_doc=id_doc, emisor=emisor, totales=totales,
@@ -240,9 +250,149 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             fecha_hora_firma=fecha_hora_firma, comprador=comprador,
         )
 
+    _validar_fiscal_totales(doc_model)
+
     builders = {31: ecf31_to_xml, 32: ecf32_to_xml, 33: ecf33_to_xml, 34: ecf34_to_xml}
     xml_bytes = builders[tipo](doc_model)
     return xml_bytes, fecha_hora_firma
+
+
+def _validar_fiscal_totales(doc_model) -> None:
+    """Valida la coherencia aritmética de Totales antes de generar el XML.
+
+    ITBIS = MontoGravadoTotal * 18% (o * 18/118 si IndicadorMontoGravado=1),
+    MontoTotal = gravado + exento + ITBIS + adicional, ValorPagar = MontoTotal.
+    Lanza ValueError con el detalle si hay inconsistencia.
+    """
+    from ecf_builder.fiscal import validar_totales
+
+    t = doc_model.totales
+    id_doc = doc_model.id_doc
+    validar_totales(
+        monto_total=t.monto_total,
+        monto_gravado_total=t.monto_gravado_total,
+        monto_exento=t.monto_exento,
+        total_itbis=t.total_itbis,
+        monto_impuesto_adicional=t.monto_impuesto_adicional,
+        valor_pagar=t.valor_pagar,
+        indicador_monto_gravado=getattr(id_doc, "indicador_monto_gravado", None),
+    )
+
+
+def _registrar_rechazo(doc: DocumentoECF, error: Exception, contexto: str) -> None:
+    """Persiste un rechazo de la DGII en el documento y despacha webhook.
+
+    El estado pasa a RECHAZADO (desde FIRMADO, ENVIADO o PENDIENTE_VERIFICAR)
+    para que el operador pueda corregir y reenviar.
+    """
+    detalle = {
+        "error": str(error),
+        "contexto": contexto,
+        "status_code": getattr(error, "status_code", None),
+        "dgii_code": getattr(error, "dgii_code", None),
+    }
+    try:
+        doc.marcar_rechazado(dgii_response=detalle)
+    except ValueError:
+        logger.warning(
+            "No se pudo marcar rechazado el doc %s (estado %s): %s",
+            doc.pk, doc.get_estado_display(), error,
+        )
+        return
+    dispatch_webhooks(doc, "rechazado")
+
+
+def _respuesta_rechazo(error: Exception):
+    """Respuesta 400 estructurada para un rechazo de la DGII."""
+    return Response(
+        {
+            "error": f"DGII rechazó el documento: {error}",
+            "dgii_status_code": getattr(error, "status_code", None),
+            "dgii_codigo": getattr(error, "dgii_code", None),
+            "estado": EstadoDocumento.RECHAZADO,
+        },
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+def _token_para_batch(doc: DocumentoECF, token_body: str) -> str:
+    """Token para el batch: el del body si hay; si no, auto-obtenido por tenant."""
+    token = (token_body or "").strip()
+    if token:
+        return token
+    return _obtener_token_dgii(doc)
+
+
+def _guardar_resultado_batch(task_id: str, resultados: dict) -> None:
+    from .batch_tasks import guardar_resultado
+    guardar_resultado(task_id, resultados)
+
+
+def _enviar_documento_batch(doc: DocumentoECF, token: str):
+    """Envía un documento dentro de un lote, con guard de concurrencia.
+
+    Retorna (resultado, detalle) donde resultado ∈
+    {enviado, ya_enviado, rechazado, pendiente_verificacion, temporal, error}.
+    """
+    from django.db import transaction
+    from ecf_dgii_client.client import submit_ecf
+    from ecf_dgii_client.exceptions import (
+        ECFRejectionError,
+        PermanentRejectionError,
+        ECFSubmitTimeoutError,
+        TemporaryDGIIError,
+    )
+
+    if not doc.xml_signed:
+        return "error", "Documento sin XML firmado."
+
+    try:
+        with transaction.atomic():
+            d = DocumentoECF.objects.select_for_update().get(pk=doc.pk)
+            if d.estado in (
+                EstadoDocumento.ENVIADO,
+                EstadoDocumento.ACEPTADO,
+                EstadoDocumento.OBSERVADO,
+                EstadoDocumento.PENDIENTE_VERIFICAR,
+            ):
+                return "ya_enviado", d
+            if d.estado not in (
+                EstadoDocumento.FIRMADO,
+                EstadoDocumento.EN_CONTINGENCIA,
+                EstadoDocumento.RECHAZADO,
+            ):
+                return "error", f"Estado no enviable: {d.get_estado_display()}"
+
+            with dgii_rate_limit():
+                result = submit_ecf(
+                    bytes(d.xml_signed), token, ambiente=d.tenant.ambiente,
+                )
+            track_id = result.get("trackId", result.get("TrackId", ""))
+            d.marcar_enviado(track_id)
+            d.dgii_response = result
+            d.save(update_fields=["dgii_response"])
+    except ECFRejectionError as e:
+        _registrar_rechazo(doc, e, "BatchEnviar")
+        return "rechazado", str(e)
+    except PermanentRejectionError as e:
+        _registrar_rechazo(doc, e, "BatchEnviar")
+        return "rechazado", str(e)
+    except ECFSubmitTimeoutError as e:
+        try:
+            doc.marcar_pendiente_verificar(dgii_response={"error": str(e)})
+            dispatch_webhooks(doc, "pendiente_verificacion")
+        except ValueError:
+            pass
+        return "pendiente_verificacion", str(e)
+    except TemporaryDGIIError as e:
+        return "temporal", str(e)
+    except Exception as e:
+        logger.warning("Batch enviar error doc %s: %s", doc.pk, e)
+        return "error", str(e)
+
+    mark_submitted(d.pk, d.tenant_id, track_id)
+    dispatch_webhooks(d, "enviado")
+    return "enviado", d
 
 
 def _datos_nota_credito(doc: DocumentoECF, motivo: str) -> dict:
@@ -331,8 +481,14 @@ def _datos_nota_credito(doc: DocumentoECF, motivo: str) -> dict:
     dias = (date.today() - doc.fecha_emision).days
     indicador_nota_credito = 1 if dias > 30 else 0
 
+    # Preserva IndicadorMontoGravado del documento original para que la NC
+    # mantenga el mismo tratamiento del ITBIS (18/118 vs 18%).
+    id_doc_el = root.find("Encabezado/IdDoc")
+    indicador_monto_gravado = _int(id_doc_el, "IndicadorMontoGravado")
+
     return {
         "indicador_nota_credito": indicador_nota_credito,
+        "indicador_monto_gravado": indicador_monto_gravado,
         "emisor": emisor,
         "comprador": comprador,
         "totales": totales,
@@ -352,11 +508,15 @@ def _obtener_token_dgii(doc: DocumentoECF) -> str:
     Si el token cacheado expiró o no existe, lo obtiene firmando la
     semilla con el certificado activo del tenant y lo guarda con TTL.
     """
+    return _token_dgii_tenant(doc.tenant)
+
+
+def _token_dgii_tenant(tenant: Tenant) -> str:
+    """Token DGII vigente para un tenant (reusa o renueva el cacheado)."""
     from datetime import timedelta
 
     from django.utils import timezone as dj_timezone
 
-    tenant = doc.tenant
     if tenant.dgii_token_vigente():
         return tenant.dgii_token
 
@@ -368,12 +528,18 @@ def _obtener_token_dgii(doc: DocumentoECF) -> str:
             "No hay certificado activo para obtener el token de autenticación DGII."
         )
 
-    from ecf_dgii_client.client import get_access_token
+    from ecf_dgii_client.client import get_access_token_with_expiry
 
     password = cert.get_password()
-    token = get_access_token(cert.get_p12_bytes(password), password, ambiente=tenant.ambiente)
+    token, expira = get_access_token_with_expiry(
+        cert.get_p12_bytes(password), password, ambiente=tenant.ambiente,
+    )
     tenant.dgii_token = token
-    tenant.dgii_token_expira_en = dj_timezone.now() + timedelta(hours=4)
+    # Usa la expiración real reportada por la DGII; fallback conservador 4h.
+    if expira is not None:
+        tenant.dgii_token_expira_en = expira
+    else:
+        tenant.dgii_token_expira_en = dj_timezone.now() + timedelta(hours=4)
     tenant.save(update_fields=["dgii_token", "dgii_token_expira_en", "updated_at"])
     return token
 
@@ -886,24 +1052,82 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             return Response(DocumentoECFSerializer(doc).data)
 
         try:
+            from django.db import transaction
             from ecf_dgii_client.client import submit_ecf
-            with dgii_rate_limit():
-                result = submit_ecf(
-                    bytes(doc.xml_signed),
-                    _token_de(request, ser.validated_data, doc),
+            from ecf_dgii_client.exceptions import (
+                ECFRejectionError,
+                PermanentRejectionError,
+                ECFSubmitTimeoutError,
+                TemporaryDGIIError,
+            )
+
+            with transaction.atomic():
+                doc = DocumentoECF.objects.select_for_update().get(
+                    pk=doc.pk, tenant_id=doc.tenant_id,
                 )
-            track_id = result.get("trackId", result.get("TrackId", ""))
-            doc.marcar_enviado(track_id)
-            doc.dgii_response = result
-            doc.save(update_fields=["dgii_response"])
-            mark_submitted(doc.pk, doc.tenant_id, track_id)
-            dispatch_webhooks(doc, "enviado")
+                if doc.estado in (
+                    EstadoDocumento.ENVIADO,
+                    EstadoDocumento.ACEPTADO,
+                    EstadoDocumento.OBSERVADO,
+                    EstadoDocumento.PENDIENTE_VERIFICAR,
+                ):
+                    return Response(DocumentoECFSerializer(doc).data)
+                if doc.estado not in (
+                    EstadoDocumento.FIRMADO,
+                    EstadoDocumento.EN_CONTINGENCIA,
+                    EstadoDocumento.RECHAZADO,
+                ):
+                    return Response(
+                        {"error": f"No se puede enviar: estado actual es '{doc.get_estado_display()}'."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                with dgii_rate_limit():
+                    result = submit_ecf(
+                        bytes(doc.xml_signed),
+                        _token_de(request, ser.validated_data, doc),
+                        ambiente=doc.tenant.ambiente,
+                    )
+                track_id = result.get("trackId", result.get("TrackId", ""))
+                doc.marcar_enviado(track_id)
+                doc.dgii_response = result
+                doc.save(update_fields=["dgii_response"])
+        except ECFRejectionError as e:
+            _registrar_rechazo(doc, e, "Enviar")
+            return _respuesta_rechazo(e)
+        except PermanentRejectionError as e:
+            _registrar_rechazo(doc, e, "Enviar")
+            return _respuesta_rechazo(e)
+        except ECFSubmitTimeoutError as e:
+            try:
+                doc.marcar_pendiente_verificar(dgii_response={"error": str(e)})
+                dispatch_webhooks(doc, "pendiente_verificacion")
+            except ValueError:
+                pass
+            return Response(
+                {
+                    "error": (
+                        "Timeout al enviar a DGII: resultado incierto. El documento "
+                        f"quedó en '{doc.get_estado_display()}'. Consulte su estado "
+                        "antes de reenviar para evitar duplicados."
+                    ),
+                    "estado": EstadoDocumento.PENDIENTE_VERIFICAR,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except TemporaryDGIIError as e:
+            return Response(
+                {"error": f"DGII no disponible (temporal). No se envió: {e}"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         except Exception as e:
             return Response(
                 {"error": f"Error al enviar a DGII: {e}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        mark_submitted(doc.pk, doc.tenant_id, track_id)
+        dispatch_webhooks(doc, "enviado")
         log_action(request, "send", "DocumentoECF", doc.pk,
                    changes={"estado": {"new": "enviado"}, "track_id": {"new": track_id}})
         return Response(DocumentoECFSerializer(doc).data)
@@ -1005,9 +1229,16 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        nc = None
         try:
             from ecf_signing import sign_ecf
             from ecf_dgii_client.client import submit_ecf
+            from ecf_dgii_client.exceptions import (
+                ECFRejectionError,
+                PermanentRejectionError,
+                ECFSubmitTimeoutError,
+                TemporaryDGIIError,
+            )
 
             data = _datos_nota_credito(doc, ser.validated_data["motivo"])
             data["encf"] = encf_nc
@@ -1023,11 +1254,8 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             p12_bytes = cert.get_p12_bytes(cert.get_password())
             xml_firmado = sign_ecf(xml_nc, p12_bytes, cert.get_password())
 
-            token = _token_de(request, ser.validated_data, doc)
-            with dgii_rate_limit():
-                result = submit_ecf(xml_firmado, token)
-            track_id = result.get("trackId", result.get("TrackId", ""))
-
+            # Persiste la NC (firmada) ANTES de enviar para no perder el e-NCF
+            # reservado si la DGII la rechaza o el envío es de resultado incierto.
             nc = DocumentoECF.objects.create(
                 tenant=doc.tenant,
                 tipo_documento=34,
@@ -1035,14 +1263,61 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 fecha_emision=date.today(),
                 xml_unsigned=xml_nc,
                 xml_signed=xml_firmado,
-                estado=EstadoDocumento.ENVIADO,
-                track_id=track_id,
-                dgii_response=result,
+                estado=EstadoDocumento.FIRMADO,
                 certificado=cert,
             )
+
+            token = _token_de(request, ser.validated_data, doc)
+            with dgii_rate_limit():
+                result = submit_ecf(
+                    xml_firmado, token, ambiente=doc.tenant.ambiente,
+                )
+            track_id = result.get("trackId", result.get("TrackId", ""))
+            nc.marcar_enviado(track_id)
+            nc.dgii_response = result
+            nc.save(update_fields=["dgii_response"])
+
             doc.marcar_anulado(motivo=ser.validated_data["motivo"], dgii_response=result)
             dispatch_webhooks(doc, "anulado")
             dispatch_webhooks(nc, "enviado")
+        except ECFRejectionError as e:
+            if nc is not None:
+                _registrar_rechazo(nc, e, "Anular")
+            return _respuesta_rechazo(e)
+        except PermanentRejectionError as e:
+            if nc is not None:
+                _registrar_rechazo(nc, e, "Anular")
+            return _respuesta_rechazo(e)
+        except ECFSubmitTimeoutError as e:
+            if nc is not None:
+                try:
+                    nc.marcar_pendiente_verificar(dgii_response={"error": str(e)})
+                    dispatch_webhooks(nc, "pendiente_verificacion")
+                except ValueError:
+                    pass
+            return Response(
+                {
+                    "error": (
+                        "Timeout al anular: resultado incierto. El documento original "
+                        f"sigue ACEPTADO y la Nota de Crédito quedó en "
+                        f"'{EstadoDocumento.PENDIENTE_VERIFICAR}'. Consulte su estado "
+                        "antes de reintentar para evitar duplicados."
+                    ),
+                    "estado": EstadoDocumento.PENDIENTE_VERIFICAR,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except TemporaryDGIIError as e:
+            return Response(
+                {
+                    "error": (
+                        "DGII no disponible (temporal). No se envió la Nota de Crédito; "
+                        f"queda en '{EstadoDocumento.FIRMADO}' para reintentar: {e}"
+                    ),
+                    "estado": EstadoDocumento.FIRMADO,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         except Exception as e:
             return Response(
                 {"error": f"Error al anular e-CF: {e}"},
@@ -1082,21 +1357,52 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
     )
     @action(detail=True, methods=["post"], url_path="consultar-estado", permission_classes=[permissions.IsAuthenticated, IsEmisor])
     def consultar_estado(self, request, pk=None):
-        """POST /api/documentos/{id}/consultar-estado/ — consulta estado en DGII."""
+        """POST /api/documentos/{id}/consultar-estado/ — consulta estado en DGII.
+
+        Si el documento no tiene track_id pero está en PENDIENTE_VERIFICAR
+        (timeout incierto), se consulta por RNC emisor + eNCF (query_trackids).
+        """
         doc = self.get_object()
-        if not doc.track_id:
-            return Response(
-                {"error": "El documento no tiene track_id (no fue enviado)."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
         ser = ConsultarEstadoSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+        token = _token_de(request, ser.validated_data, doc)
+
         try:
-            from ecf_dgii_client.client import query_result_by_trackid
-            result = query_result_by_trackid(
-                doc.track_id, _token_de(request, ser.validated_data, doc),
-            )
-            dgii_estado = result.get("estado", "").lower()
+            from ecf_dgii_client.client import query_result_by_trackid, query_trackids
+
+            if doc.track_id:
+                result = query_result_by_trackid(
+                    doc.track_id, token, ambiente=doc.tenant.ambiente,
+                )
+            elif doc.estado == EstadoDocumento.PENDIENTE_VERIFICAR:
+                items = query_trackids(
+                    doc.tenant.rnc, doc.encf, token,
+                    ambiente=doc.tenant.ambiente,
+                )
+                if not items:
+                    return Response(
+                        {
+                            "error": (
+                                "La DGII no reporta ningún envío para este e-NCF. "
+                                "El documento sigue pendiente de verificación."
+                            ),
+                            "estado": EstadoDocumento.PENDIENTE_VERIFICAR,
+                        },
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                primer = items[0]
+                track_id = primer.get("trackId") or primer.get("TrackId")
+                if track_id:
+                    doc.track_id = track_id
+                    doc.save(update_fields=["track_id"])
+                result = primer
+            else:
+                return Response(
+                    {"error": "El documento no tiene track_id (no fue enviado)."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            dgii_estado = (result.get("estado") or "").lower()
             if "aceptado" in dgii_estado:
                 doc.marcar_aceptado(dgii_response=result)
                 dispatch_webhooks(doc, "aceptado")
@@ -1116,6 +1422,12 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                 doc.dgii_response = result
                 doc.save(update_fields=["dgii_response"])
                 dispatch_webhooks(doc, "consultar_estado")
+        except ECFRejectionError as e:
+            _registrar_rechazo(doc, e, "ConsultarEstado")
+            return _respuesta_rechazo(e)
+        except PermanentRejectionError as e:
+            _registrar_rechazo(doc, e, "ConsultarEstado")
+            return _respuesta_rechazo(e)
         except Exception as e:
             return Response(
                 {"error": f"Error al consultar DGII: {e}"},
@@ -1153,24 +1465,82 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             return Response(DocumentoECFSerializer(doc).data)
 
         try:
+            from django.db import transaction
             from ecf_dgii_client.client import submit_rfce
-            with dgii_rate_limit():
-                result = submit_rfce(
-                    bytes(doc.xml_signed),
-                    _token_de(request, ser.validated_data, doc),
+            from ecf_dgii_client.exceptions import (
+                ECFRejectionError,
+                PermanentRejectionError,
+                ECFSubmitTimeoutError,
+                TemporaryDGIIError,
+            )
+
+            with transaction.atomic():
+                doc = DocumentoECF.objects.select_for_update().get(
+                    pk=doc.pk, tenant_id=doc.tenant_id,
                 )
-            track_id = result.get("trackId", result.get("TrackId", ""))
-            doc.marcar_enviado(track_id)
-            doc.dgii_response = result
-            doc.save(update_fields=["dgii_response"])
-            mark_submitted(doc.pk, doc.tenant_id, track_id)
-            dispatch_webhooks(doc, "enviado")
+                if doc.estado in (
+                    EstadoDocumento.ENVIADO,
+                    EstadoDocumento.ACEPTADO,
+                    EstadoDocumento.OBSERVADO,
+                    EstadoDocumento.PENDIENTE_VERIFICAR,
+                ):
+                    return Response(DocumentoECFSerializer(doc).data)
+                if doc.estado not in (
+                    EstadoDocumento.FIRMADO,
+                    EstadoDocumento.EN_CONTINGENCIA,
+                    EstadoDocumento.RECHAZADO,
+                ):
+                    return Response(
+                        {"error": f"No se puede enviar RFCE: estado actual es '{doc.get_estado_display()}'."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                with dgii_rate_limit():
+                    result = submit_rfce(
+                        bytes(doc.xml_signed),
+                        _token_de(request, ser.validated_data, doc),
+                        ambiente=doc.tenant.ambiente,
+                    )
+                track_id = result.get("trackId", result.get("TrackId", ""))
+                doc.marcar_enviado(track_id)
+                doc.dgii_response = result
+                doc.save(update_fields=["dgii_response"])
+        except ECFRejectionError as e:
+            _registrar_rechazo(doc, e, "RFCE")
+            return _respuesta_rechazo(e)
+        except PermanentRejectionError as e:
+            _registrar_rechazo(doc, e, "RFCE")
+            return _respuesta_rechazo(e)
+        except ECFSubmitTimeoutError as e:
+            try:
+                doc.marcar_pendiente_verificar(dgii_response={"error": str(e)})
+                dispatch_webhooks(doc, "pendiente_verificacion")
+            except ValueError:
+                pass
+            return Response(
+                {
+                    "error": (
+                        "Timeout al enviar RFCE a DGII: resultado incierto. El documento "
+                        f"quedó en '{doc.get_estado_display()}'. Consulte su estado "
+                        "antes de reenviar para evitar duplicados."
+                    ),
+                    "estado": EstadoDocumento.PENDIENTE_VERIFICAR,
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except TemporaryDGIIError as e:
+            return Response(
+                {"error": f"DGII no disponible (temporal). No se envió: {e}"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         except Exception as e:
             return Response(
                 {"error": f"Error al enviar RFCE a DGII: {e}"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        mark_submitted(doc.pk, doc.tenant_id, track_id)
+        dispatch_webhooks(doc, "enviado")
         log_action(request, "send_rfce", "DocumentoECF", doc.pk,
                    changes={"estado": {"new": "enviado"}, "track_id": {"new": track_id}})
         return Response(DocumentoECFSerializer(doc).data)
@@ -1204,22 +1574,18 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         from ecf_api.health import _metrics_lock
         # For now, just spawn background thread
         def process_batch():
+            resultados = {"enviado": 0, "rechazado": 0, "pendiente_verificacion": 0,
+                          "temporal": 0, "error": 0}
             for doc in docs:
                 cached = check_idempotency(doc.pk, doc.tenant_id)
                 if cached:
+                    resultados["enviado"] += 1
                     continue
-                try:
-                    from ecf_dgii_client.client import submit_ecf
-                    with dgii_rate_limit():
-                        result = submit_ecf(bytes(doc.xml_signed), token)
-                    track_id = result.get("trackId", result.get("TrackId", ""))
-                    doc.marcar_enviado(track_id)
-                    doc.dgii_response = result
-                    doc.save(update_fields=["dgii_response"])
-                    mark_submitted(doc.pk, doc.tenant_id, track_id)
-                    dispatch_webhooks(doc, "enviado")
-                except Exception as e:
-                    logger.warning("Batch enviar error doc %s: %s", doc.pk, e)
+                status_, _detalle = _enviar_documento_batch(
+                    doc, _token_para_batch(doc, token),
+                )
+                resultados[status_] = resultados.get(status_, 0) + 1
+            _guardar_resultado_batch(task_id, resultados)
 
         threading.Thread(target=process_batch, daemon=True).start()
 
@@ -1305,7 +1671,139 @@ class BuildXMLView(APIView):
             )
 
 
+# ── Anulación de rangos de e-NCF no usados (ANECF) ──────────────────
+
+
+@extend_schema(
+    summary="Anular rangos de e-NCF no usados",
+    description=(
+        "Envía a la DGII una Solicitud de Anulación de Rangos (servicio ANECF) "
+        "para e-NCF que NUNCA fueron firmados/enviados. Un e-CF aceptado NO se "
+        "anula con este servicio: se anula emitiendo una Nota de Crédito "
+        "(tipo 34) vía POST /api/documentos/{id}/anular/."
+    ),
+    tags=["Documentos e-CF"],
+    request=SolicitudAnulacionSerializer,
+)
+class AnularSecuenciasView(APIView):
+    """POST /api/anulaciones/ — anula rangos de e-NCF no usados en la DGII."""
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdminOrTenantAdmin]
+
+    def post(self, request):
+        ser = SolicitudAnulacionSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+
+        profile = getattr(request, "user_profile", None)
+        if profile is None or profile.tenant_id is None:
+            return Response(
+                {"error": "Usuario sin tenant asignado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        tenant = Tenant.objects.get(pk=profile.tenant_id)
+
+        cert = CertificadoDigital.objects.filter(
+            tenant=tenant, estado="activo",
+        ).order_by("-fecha_activacion").first()
+        if not cert:
+            return Response(
+                {"error": "No hay certificado activo para firmar la solicitud."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        from datetime import datetime, timedelta, timezone
+
+        from ecf_builder.anulacion import (
+            RangoAnulacion,
+            SolicitudAnulacion,
+            solicitud_anulacion_to_xml,
+        )
+        from ecf_signing import sign_ecf
+
+        tz_rd = timezone(timedelta(hours=-4))
+        solicitud = SolicitudAnulacion(
+            rnc_emisor=tenant.rnc,
+            fecha_hora_anulacion=datetime.now(tz_rd).strftime("%d-%m-%Y %H:%M:%S"),
+            anulaciones=[
+                RangoAnulacion(
+                    no_linea=i,
+                    tipo_ecf=a["tipo_ecf"],
+                    secuencia_desde=a["secuencia_desde"],
+                    secuencia_hasta=a["secuencia_hasta"],
+                    cantidad=a.get("cantidad"),
+                )
+                for i, a in enumerate(ser.validated_data["anulaciones"], start=1)
+            ],
+        )
+
+        try:
+            xml = solicitud_anulacion_to_xml(solicitud)
+            password = cert.get_password()
+            xml_firmado = sign_ecf(
+                xml, cert.get_p12_bytes(password), password,
+                inject_fecha_hora_firma=False,
+            )
+        except Exception as e:
+            return Response(
+                {"error": f"Error al firmar la solicitud de anulación: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        token = (ser.validated_data.get("token") or "").strip() or _token_dgii_tenant(tenant)
+
+        try:
+            from ecf_dgii_client.client import anular_ecf
+            from ecf_dgii_client.exceptions import (
+                ECFRejectionError,
+                ECFSubmitTimeoutError,
+                PermanentRejectionError,
+                TemporaryDGIIError,
+            )
+
+            with dgii_rate_limit():
+                result = anular_ecf(xml_firmado, token, ambiente=tenant.ambiente)
+        except ECFRejectionError as e:
+            return _respuesta_rechazo(e)
+        except PermanentRejectionError as e:
+            return _respuesta_rechazo(e)
+        except ECFSubmitTimeoutError as e:
+            return Response(
+                {"error": f"Timeout al anular: resultado incierto, no reintentar a ciegas: {e}"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except TemporaryDGIIError as e:
+            return Response(
+                {"error": f"DGII no disponible (temporal). No se envió la solicitud: {e}"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        log_action(request, "anular_secuencias", "Tenant", tenant.pk,
+                   changes={"anulaciones": ser.validated_data["anulaciones"],
+                            "respuesta": result})
+        return Response(result)
+
+
 # ── Receptor de e-CFs ──────────────────────────────────────────────
+
+
+@extend_schema(
+    summary="Estado de una tarea batch",
+    description="Consulta el resultado de un envío batch por task_id.",
+    tags=["Documentos e-CF"],
+)
+class BatchStatusView(APIView):
+    """GET /api/documentos/batch-enviar/<task_id>/ — estado de la tarea batch."""
+
+    permission_classes = [permissions.IsAuthenticated, IsEmisor]
+
+    def get(self, request, task_id):
+        from .batch_tasks import obtener_resultado
+        resultado = obtener_resultado(task_id)
+        if resultado is None:
+            return Response(
+                {"status": "processing", "message": "Tarea en proceso o desconocida."},
+                status=status.HTTP_202_ACCEPTED,
+            )
+        return Response(resultado)
 
 
 @extend_schema(

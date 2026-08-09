@@ -71,9 +71,9 @@ class TestTenant:
                 ambiente=AmbienteDGII.PRODUCCION,
             )
 
-    def test_default_ambiente_is_produccion(self, db):
+    def test_default_ambiente_is_test(self, db):
         t = Tenant.objects.create(rnc="201234567", razon_social="Test")
-        assert t.ambiente == AmbienteDGII.PRODUCCION
+        assert t.ambiente == AmbienteDGII.TEST
 
 
 # ── CertificadoDigital ──────────────────────────────────────────────

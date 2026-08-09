@@ -412,6 +412,86 @@ Los tests auto-detectan PostgreSQL y levantan Docker si es necesario. Se genera 
 
 ---
 
+## Antes de cada deploy a producción
+
+Verificar que los XSD oficiales de la DGII no cambiaron:
+
+```bash
+python scripts/check_dgii_schema.py
+```
+
+El script descarga los XSD vigentes desde la documentación oficial de la DGII
+y compara su hash SHA256 contra `xsd/checksums.txt`. Si la DGII publicó un
+cambio de esquema, imprime `⚠ ALERTA: El XSD de la DGII cambió. Revisar
+builder.py y validator.py.` y sale con código 1 (bloqueando el deploy).
+Si todo está sin cambios, imprime `✓ XSD sin cambios` y sale con 0.
+
+Al adoptar un nuevo XSD publicado por la DGII, actualizar los archivos en
+`xsd/` y el hash correspondiente en `xsd/checksums.txt`.
+
+---
+
+## Validación de DigestValue contra DGII
+
+El DigestValue con xmlns ordenados de nuestro `sign_ecf()` fue validado
+contra el repo Node.js de referencia (`victors1681/dgii-ecf`) pero **no**
+contra el ambiente real de la DGII. Si hay discrepancia en la
+canonicalización, todas las firmas serán rechazadas en Testecf.
+
+Para resolver esa incógnita **antes de pedir el certificado real**, correr:
+
+```bash
+python tests/validate_digest.py
+```
+
+Este comando:
+1. Genera `tests/fixtures/test_digest_input.xml` (e-CF tipo 31 mínimo
+   válido, sin firmar) si no existe.
+2. Calcula el `DigestValue` con `_compute_digest()` + `_sort_xmlns_attrs()`
+   de nuestro signer.
+3. Imprime el XML serializado, el `DigestValue` en base64 y el SHA256 en hex.
+4. Imprime las instrucciones para firmar **ese mismo archivo** con la
+   **App Firma Digital** de la DGII y comparar el `<DigestValue>` del exe.
+
+Cuando tengas el `DigestValue` del exe oficial, validarlo
+automáticamente:
+
+```bash
+python tests/validate_digest.py --xml tests/fixtures/test_digest_input.xml \
+  --expected-digest "kh7ZqzHnibO46Bok0f4LimX4Pqg0+DTketi5FrSp2GY="
+```
+
+Imprime `PASS ✓` (exit 0) o `FAIL ✗` (exit 1) con ambos valores. Si hay
+diferencia, la discrepancia está en la canonicalización de atributos/xmlns
+de `ecf_signing/signer.py`. El script no requiere certificado ni variables
+de entorno (el digest se calcula antes de la firma).
+
+### Validación automática contra el repo de referencia (Node.js)
+
+El script principal ejecuta automáticamente la comparación contra el
+algoritmo `Digest.ts` del repo `victors1681/dgii-ecf` (el mismo que usa la
+App Firma Digital) cuando Node.js está disponible:
+
+```bash
+python tests/validate_digest.py            # incluye la comparación Node
+python tests/validate_digest.py --no-node  # omite la comparación Node
+```
+
+La comparación corre `tests/validate_digest_node.sh`, que clona el repo en
+`/tmp/dgii-ecf-ref` (si no existe), instala dependencias con `npm install`,
+compila a `dist`, crea `/tmp/compute_digest.mjs`, calcula el `DigestValue`
+con el algoritmo del repo sobre el mismo `tests/fixtures/test_digest_input.xml`
+y lo compara con nuestro `_compute_digest()`. Imprime `PASS`/`FAIL` con
+ambos valores.
+
+**Hallazgo relevante:** xmldom (usado por el repo) conserva la declaración
+XML como primer nodo y el `getHash` del repo asume que el root es
+`childNodes[0]`; por eso el `.mjs` elimina la declaración `<?xml ...?>`
+antes de digerir, igual que nuestro `_compute_digest` (que serializa con
+`etree.tostring`, sin declaración).
+
+---
+
 ## Stack
 
 - Python >= 3.12

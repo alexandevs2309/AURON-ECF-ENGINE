@@ -13,6 +13,15 @@ class CertificateNotAuthorizedError(DGIIClientError):
 class ECFSubmitError(DGIIClientError):
     """Error al enviar e-CF a la DGII (red, timeout, error HTTP)."""
 
+
+class ECFSubmitTimeoutError(DGIIClientError):
+    """Timeout al enviar a la DGII: resultado INCIERTO (pudo o no recibirse).
+
+    NO es reintentable: reintentar automáticamente podría duplicar el e-CF
+    ante la DGII. El documento debe marcarse como pendiente de verificación
+    y resolverse consultando su estado por RNC+eNCF (query_trackids).
+    """
+
 class ECFRejectionError(DGIIClientError):
     """La DGII rechazó el e-CF enviado."""
 

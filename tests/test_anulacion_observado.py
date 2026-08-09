@@ -296,6 +296,8 @@ class AnularAPITests(APITestCase):
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_anular_dgii_error(self):
+        """Error inesperado al enviar: 400, original intacto y la NC queda
+        persistida en FIRMADO (el e-NCF reservado no se pierde)."""
         with patch("ecf_dgii_client.client.submit_ecf") as mock_submit:
             mock_submit.side_effect = Exception("DGII rechazó la Nota de Crédito")
             resp = self.client.post(
@@ -307,7 +309,8 @@ class AnularAPITests(APITestCase):
         self.assertIn("error", resp.data)
         self.doc.refresh_from_db()
         self.assertEqual(self.doc.estado, EstadoDocumento.ACEPTADO)
-        self.assertFalse(DocumentoECF.objects.filter(tipo_documento=34).exists())
+        nc = DocumentoECF.objects.get(tipo_documento=34)
+        self.assertEqual(nc.estado, EstadoDocumento.FIRMADO)
 
     def test_anular_sin_secuencia_34(self):
         SecuenciaNCF.objects.filter(tenant=self.tenant, tipo_documento=34).delete()

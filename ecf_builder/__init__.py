@@ -1,6 +1,12 @@
 from lxml import etree
 from .builder import build_ecf31, build_ecf32, build_ecf33, build_ecf34
-from .validator import validate
+from .validator import validate, validate_anulacion
+from .fiscal import (
+    ITBIS_RATE, PROPINA_LEGAL_RATE,
+    calcular_total_itbis, calcular_propina_legal, validar_totales,
+    to_decimal, redondear2, fmt,
+)
+from .validators import validar_rnc, validar_encf, validar_fecha_dd_mm_yyyy
 from .models import ECF31, ECF32, ECF33, ECF34
 from .anulacion import (
     build_solicitud_anulacion_xml,
@@ -64,4 +70,9 @@ __all__ = [
     "ECF31", "ECF32", "ECF33", "ECF34",
     "SolicitudAnulacion", "RangoAnulacion", "AcuseRecibo",
     "ECFBuilderError", "ECFValidationError", "ECFMissingFieldError",
+    "validate", "validate_anulacion",
+    "ITBIS_RATE", "PROPINA_LEGAL_RATE",
+    "calcular_total_itbis", "calcular_propina_legal", "validar_totales",
+    "to_decimal", "redondear2", "fmt",
+    "validar_rnc", "validar_encf", "validar_fecha_dd_mm_yyyy",
 ]

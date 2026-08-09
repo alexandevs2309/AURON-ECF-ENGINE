@@ -61,7 +61,7 @@ class TestSubmitECF:
         assert result["trackId"] == "ABC123"
         mock_post.assert_called_once()
         call_args = mock_post.call_args
-        assert "bearer test-token" in call_args.kwargs["headers"]["Authorization"]
+        assert "Bearer test-token" in call_args.kwargs["headers"]["Authorization"]
 
     @patch("ecf_dgii_client.client.httpx.post")
     def test_submit_rejection_raises(self, mock_post):
@@ -78,7 +78,7 @@ class TestSubmitECF:
     def test_submit_server_error(self, mock_post):
         mock_post.return_value = _mock_response(500, json_data=None, content_type="text/plain")
 
-        with pytest.raises(ECFSubmitError, match="HTTP 500"):
+        with pytest.raises(TemporaryDGIIError, match="HTTP 500"):
             submit_ecf(b"<ECF/>", "test-token")
 
 
@@ -248,7 +248,7 @@ class TestAnularECF:
         call_args = mock_post.call_args
         url = call_args.args[0]
         assert url == self.ANULAR_URL
-        assert "bearer test-token" in call_args.kwargs["headers"]["Authorization"]
+        assert "Bearer test-token" in call_args.kwargs["headers"]["Authorization"]
         files = call_args.kwargs["files"]
         assert "xml" in files
         fname, content, ctype = files["xml"]
@@ -280,7 +280,7 @@ class TestAnularECF:
     def test_anular_error_http(self, mock_post):
         mock_post.return_value = _mock_response(500, json_data=None, content_type="text/plain")
 
-        with pytest.raises(ECFSubmitError, match="HTTP 500"):
+        with pytest.raises(TemporaryDGIIError, match="HTTP 500"):
             anular_ecf(self.FIRMADO, "test-token")
 
     @patch("ecf_dgii_client.client.httpx.post")
@@ -308,7 +308,7 @@ class TestSubmitARECF:
         call_args = mock_post.call_args
         url = call_args.args[0]
         assert url == "https://ecf.dgii.gov.do/testecf/emisorreceptor/fe/recepcion/api/ecf"
-        assert "bearer test-token" in call_args.kwargs["headers"]["Authorization"]
+        assert "Bearer test-token" in call_args.kwargs["headers"]["Authorization"]
         files = call_args.kwargs["files"]
         fname, content, ctype = files["xml"]
         assert ctype == "application/xml"
@@ -345,7 +345,7 @@ class TestSubmitARECF:
     def test_error_http(self, mock_post):
         mock_post.return_value = _mock_response(500, json_data=None, content_type="text/plain")
 
-        with pytest.raises(ECFSubmitError, match="HTTP 500"):
+        with pytest.raises(TemporaryDGIIError, match="HTTP 500"):
             submit_arecf(self.ARECF, "test-token")
 
     @patch("ecf_dgii_client.client.httpx.post")

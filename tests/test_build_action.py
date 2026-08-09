@@ -37,13 +37,13 @@ def _build_32_payload():
         "tipo_pago": 1,
         "fecha_emision": "11-07-2026",
         "emisor": {
-            "rnc_emisor": "101234567",
+            "rnc_emisor": "101010632",
             "razon_social_emisor": "Test Corp",
             "direccion_emisor": "Calle 1",
             "fecha_emision": "11-07-2026",
         },
         "comprador": {
-            "rnc_comprador": "000000000",
+            "rnc_comprador": "10433218194",
             "razon_social_comprador": "Consumidor Final",
         },
         "totales": {"monto_total": "1180.00"},
@@ -176,10 +176,10 @@ class AutoTokenDGIIActionTests(APITestCase):
             fecha_vencimiento=cert.not_valid_after_utc,
         )
 
-    @patch("ecf_dgii_client.client.get_access_token")
+    @patch("ecf_dgii_client.client.get_access_token_with_expiry")
     @patch("ecf_dgii_client.client.submit_ecf")
     def test_enviar_sin_token_auto_obtiene_y_cachea(self, mock_submit, mock_token):
-        mock_token.return_value = "auto-token-123"
+        mock_token.return_value = ("auto-token-123", None)
         mock_submit.return_value = {"trackId": "TRK-001"}
         doc = DocumentoECF.objects.create(
             tenant=self.tenant, tipo_documento=32,
@@ -192,7 +192,9 @@ class AutoTokenDGIIActionTests(APITestCase):
 
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         mock_token.assert_called_once()
-        mock_submit.assert_called_once_with(b"<ECF>test</ECF>", "auto-token-123")
+        mock_submit.assert_called_once_with(
+            b"<ECF>test</ECF>", "auto-token-123", ambiente=1,
+        )
         doc.refresh_from_db()
         self.assertEqual(doc.estado, EstadoDocumento.ENVIADO)
         self.assertEqual(doc.track_id, "TRK-001")
@@ -201,10 +203,10 @@ class AutoTokenDGIIActionTests(APITestCase):
         self.assertIsNotNone(self.tenant.dgii_token_expira_en)
 
     @patch("ecf_dgii_client.client.query_result_by_trackid")
-    @patch("ecf_dgii_client.client.get_access_token")
+    @patch("ecf_dgii_client.client.get_access_token_with_expiry")
     @patch("ecf_dgii_client.client.submit_ecf")
     def test_consultar_estado_sin_token_auto_obtiene(self, mock_submit, mock_token, mock_query):
-        mock_token.return_value = "auto-token-123"
+        mock_token.return_value = ("auto-token-123", None)
         mock_submit.return_value = {"trackId": "TRK-002"}
         mock_query.return_value = {"estado": "Aceptado"}
         doc = DocumentoECF.objects.create(

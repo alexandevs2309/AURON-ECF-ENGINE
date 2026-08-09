@@ -1,0 +1,9 @@
+# Checksums SHA256 de los XSD oficiales de la DGII (e-CF v1.0).
+# Formato: <sha256>  <nombre del archivo XSD>
+# Fuente: https://dgii.gov.do/cicloContribuyente/facturacion/comprobantesFiscalesElectronicosE-CF/Paginas/documentacionSobreE-CF.aspx
+# Actualizado: 2026-08-08
+6f2909a93d84919518d2ae3c77fead4b35c3e8c95996b8af67b0040c2e2be298  e-CF 31 v.1.0.xsd
+151676df03c61335b4ac1eca97f99395488d57ea92793b49353602871e651f3c  e-CF 32 v.1.0.xsd
+087cd71beba11c19cf548e22b96363cb4aa210dc6f5c3c8a62122a42c88d2866  e-CF 33 v.1.0.xsd
+6c62ebabdea9a6f6d62ae85d9e1c2eb788f44f3f0b61945fe116700c4eaac2da  e-CF 34 v.1.0.xsd
+af2e6a16c2900dfa55264d6ebec58ccbbbb25c1eb9821ee18ccc44fc142d0e78  ANECF v.1.0.xsd

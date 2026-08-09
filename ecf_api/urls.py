@@ -12,6 +12,7 @@ URL routing para la API REST de e-CF.
 /api/recibir/           — Recibir e-CF de otros contribuyentes
 /api/recibir/{id}/acuse/ — Generar/firmar/enviar Acuse de Recibo (ARECF)
 /api/build/{tipo}/      — Construir XML desde JSON
+/api/anulaciones/       — Anular rangos de e-NCF no usados (ANECF)
 /api/catalogos/         — Catálogos DGII
 /api/export/{id}/       — Descargar XML de un documento
 /api/export/historial/{tenant_id}/ — Historial de docs como JSON
@@ -53,6 +54,9 @@ urlpatterns = [
     # Build XML
     path("build/<int:tipo>/", views.BuildXMLView.as_view(), name="build_xml"),
 
+    # Anulación de rangos de e-NCF no usados (ANECF)
+    path("anulaciones/", views.AnularSecuenciasView.as_view(), name="anular_secuencias"),
+
     # Receptor
     path("recibir/", views.RecibirECFView.as_view(), name="recibir_ecf"),
     path("recibir/<int:pk>/acuse/", views.EnviarAcuseView.as_view(), name="enviar_acuse"),
@@ -69,6 +73,9 @@ urlpatterns = [
     # Reenvío inteligente
     path("documentos/<int:pk>/reenviar/", reenvio.ReenviarDocumentoView.as_view(), name="reenviar_documento"),
     path("documentos/<int:pk>/reenviar-directo/", reenvio.ReenviarDirectoView.as_view(), name="reenviar_directo"),
+
+    # Estado de tareas batch
+    path("documentos/batch-enviar/<str:task_id>/", views.BatchStatusView.as_view(), name="batch_status"),
 
     # Alertas
     path("alertas/", views_alerts.alertas_activas, name="alertas_activas"),
