@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from lxml import etree
 
 from .exceptions import ECFMissingFieldError
+from .validator import validate_arecf
 
 # Nombre del elemento raíz — confirmado por el formato DGII "ARECF v1.0".
 ACUSE_ROOT_ELEMENT = "ARECF"
@@ -139,13 +140,17 @@ def build_acuse_xml(acuse: AcuseRecibo) -> etree._Element:
     return root
 
 
-def acuse_to_xml(acuse: AcuseRecibo) -> bytes:
-    """Construye y serializa el Acuse de Recibo. Devuelve XML en bytes.
+def acuse_to_xml(acuse: AcuseRecibo, *, skip_validation: bool = False) -> bytes:
+    """Construye, valida y serializa el Acuse de Recibo. Devuelve XML en bytes.
 
+    Por defecto valida el XML contra el XSD oficial ARECF v1.0
+    (usa `skip_validation=True` si quieres omitirlo).
     El resultado NO está firmado; firmar con
     `ecf_signing.sign_ecf(xml_bytes, p12, password, inject_fecha_hora_firma=False)`.
     """
     root = build_acuse_xml(acuse)
+    if not skip_validation:
+        validate_arecf(root)
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
 
 
@@ -158,3 +163,6 @@ __all__ = [
     "ESTADO_NO_RECIBIDO",
     "MOTIVOS_NO_RECIBIDO",
 ]
+
+
+__all__ = ["AcuseRecibo", "build_acuse_xml", "acuse_to_xml"]

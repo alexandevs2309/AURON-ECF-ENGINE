@@ -1,0 +1,27 @@
+{
+  "descripcion": "Manifest de patches sobre los XSD oficiales de la DGII. El archivo local en xsd/ usa el hash 'efectivo_sha256'; el 'oficial_sha256' es el publicado por la DGII (registrado tambien en checksums.txt). El parche solo cambia lo estrictamente necesario para que el esquema compile con lxml/XML Schema 1.0.",
+  "fuente": "https://dgii.gov.do/cicloContribuyente/facturacion/comprobantesFiscalesElectronicosE-CF/Paginas/documentacionSobreE-CF.aspx",
+  "parches": {
+    "e-CF 31 v.1.0.xsd": {
+      "oficial_sha256": "6f2909a93d84919518d2ae3c77fead4b35c3e8c95996b8af67b0040c2e2be298",
+      "efectivo_sha256": "58b1b93309fc982a5a5ca6dda8f6d626a3d7f12df0361035c030a881043ef1e0",
+      "tipo": "correccion_de_typo",
+      "motivo": "El XSD oficial declara <xs:simpleType name=\" IndicadorServicioTodoIncluidoType\"> con un espacio inicial en el nombre; la referencia <type=\"IndicadorServicioTodoIncluidoType\"> no resuelve y el esquema no compila con lxml. El parche elimina el espacio inicial.",
+      "fecha": "2026-08-11"
+    },
+    "RFCE 32 v.1.0.xsd": {
+      "oficial_sha256": "6aad535875661b05eef072963295202fc94b3b320b257791feb8d3c39a5f8ee6",
+      "efectivo_sha256": "e942feda13ed2d98ba2944d0602e08f7095ab3022fb58ed4e2fb6252408a0584",
+      "tipo": "correccion_de_regex_xsd",
+      "motivo": "El XSD oficial usa regex invalidas para XML Schema 1.0: (1) '$' sin escapar dentro de una clase de caracteres en [$0-9]; (2) grupos no capturantes '(?:...)' (4 ocurrencias) no soportados por XSD 1.0. El parche elimina '$' y convierte los grupos no capturantes a capturantes, preservando la semantica.",
+      "fecha": "2026-08-11"
+    },
+    "ACECF v.1.0.xsd": {
+      "oficial_sha256": "072f65de202df8ec136a8d4493e0592172690a4e181047245401cc2e7b23c095",
+      "efectivo_sha256": "5a8b9d1360cb6ca6e87457de1d6dab9214d4e420b56866c9c11de5960e084487",
+      "tipo": "correccion_de_regex_xsd",
+      "motivo": "El XSD oficial usa un grupo no capturante '(?:20|20)' (no soportado por XSD 1.0) con una alternativa duplicada. El parche lo normaliza a '20\\d{2}' preservando la semantica escrita (anyos 2000-2099). NOTA: si la intencion del esquema era permitir 1900-2099, deberia ser '(19|20)\\d{2}'; ajustar al implementar ACECF.",
+      "fecha": "2026-08-11"
+    }
+  }
+}

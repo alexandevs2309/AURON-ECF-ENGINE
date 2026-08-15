@@ -194,3 +194,11 @@ __all__ = [
     "solicitud_anulacion_to_xml",
     "ANULACION_ROOT_ELEMENT",
 ]
+
+
+__all__ = [
+    "SolicitudAnulacion",
+    "RangoAnulacion",
+    "build_solicitud_anulacion_xml",
+    "solicitud_anulacion_to_xml",
+]

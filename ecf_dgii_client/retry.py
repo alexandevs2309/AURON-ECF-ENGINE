@@ -36,6 +36,7 @@ def is_retryable(exception):
     from .exceptions import (
         DGIIClientError, SeedSignError, CertificateNotAuthorizedError,
         ECFRejectionError, PermanentRejectionError, ECFSubmitTimeoutError,
+        RecoverableError,
     )
     from httpx import TimeoutException, ConnectError, ConnectTimeout, ReadTimeout, WriteTimeout
 
@@ -43,6 +44,8 @@ def is_retryable(exception):
         return True
     if isinstance(exception, ECFSubmitTimeoutError):
         return False  # resultado incierto — reintentar podría duplicar
+    if isinstance(exception, RecoverableError):
+        return False  # error de datos corregible — reintentar el mismo XML no sirve
     if isinstance(exception, PermanentRejectionError):
         return False
     if isinstance(exception, ECFRejectionError):
@@ -95,3 +98,6 @@ def retry_dgii(max_retries=MAX_RETRIES, base_delay=BASE_DELAY, max_delay=MAX_DEL
             raise last_exception  # should never reach here
         return wrapper
     return decorator
+
+
+__all__ = ["retry_dgii", "is_retryable"]

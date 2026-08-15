@@ -24,6 +24,7 @@ from .exceptions import (
     ECFSubmitError,
     ECFSubmitTimeoutError,
     ECFRejectionError,
+    RecoverableError,
     TrackIdQueryError,
     PermanentRejectionError,
     TemporaryDGIIError,
@@ -49,6 +50,22 @@ RFCE_ENDPOINT = "/api/recepcion/ecf"
 # Emisor-Receptor" en "Descripción Técnica de Facturación Electrónica".
 EMISOR_RECEPTOR_BASE = "https://ecf.dgii.gov.do/testecf/emisorreceptor"
 EMISOR_RECEPTOR_ENDPOINT = "/fe/recepcion/api/ecf"
+# Aprobación Comercial (ACECF): servicio que el emisor debe exponer para
+# recibir la decisión comercial del receptor (URL de aprobación del Directorio).
+EMISOR_ACEPTACION_ENDPOINT = "/fe/aprobacioncomercial/api/ecf"
+EMISOR_ENVIO_ACEPTACION_TEST = "/api/emision/envioaprobacioncomercial"
+# Consulta Directorio de Servicios (Contribuyentes Electrónicos).
+DIRECTORIO_LISTADO_ENDPOINT = "/consultadirectorio/api/consultas/listado"
+DIRECTORIO_RNC_ENDPOINT = "/consultadirectorio/api/consultas/obtenerdirectorioporrnc"
+# Consulta Timbre (QR) — validez de un e-CF / RFCE por los datos de la RI.
+TIMBRE_PATH = "consultatimbre"
+TIMBRE_FC_PATH = "consultatimbrefc"
+TIMBRE_FC_BASE = "https://fc.dgii.gov.do/testecf/consultatimbrefc"
+# Estatus de Servicios (disponibilidad / ventanas de mantenimiento).
+STATUS_BASE = "https://statusecf.dgii.gov.do"
+STATUS_OBTENER_ESTATUS = "/api/estatusservicios/obtenerestatus"
+STATUS_VENTANAS_MANTENIMIENTO = "/api/estatusservicios/obtenerventanasmantenimiento"
+STATUS_VERIFICAR_ESTADO = "/api/estatusservicios/verificarestado"
 REQUEST_TIMEOUT = 30.0
 
 
@@ -730,6 +747,377 @@ def submit_arecf(
     return _parse_response(resp, ECFRejectionError)
 
 
+@retry_dgii()
+def submit_acecf(
+    signed_xml: bytes,
+    token: str,
+    *,
+    ambiente: int = 1,
+    url_aceptacion: str = "",
+    timeout: float = REQUEST_TIMEOUT,
+) -> dict:
+    """Envía una Aprobación Comercial (ACECF) firmada al emisor del e-CF.
+
+    El ACECF expresa si el receptor acepta o rechaza comercialmente el e-CF
+    recibido. Se envía al servicio de aprobación comercial del emisor
+    (URL `urlAceptacion` del Directorio + `/fe/aprobacioncomercial/api/ecf`).
+    En el ambiente de pre-certificación se usa el servicio Emisor-Receptor de
+    la DGII (que simula al emisor) si no se indica `url_aceptacion`.
+
+    Args:
+        signed_xml: XML del ACECF firmado digitalmente
+            (generado con ecf_builder.aprobacion.acecf_to_xml y firmado con
+            ecf_signing.sign_ecf(inject_fecha_hora_firma=False)).
+        token: Token de autenticación.
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
+        url_aceptacion: URL del servicio de aprobación comercial del emisor
+            (campo urlAceptacion del Directorio DGII). Si se omite, se usa el
+            servicio Emisor-Receptor de pre-certificación.
+        timeout: Timeout en segundos.
+
+    Returns:
+        dict con la respuesta del emisor (p. ej. {estado, mensaje}).
+
+    Raises:
+        ECFSubmitTimeoutError: Timeout — resultado INCIERTO, NO reintentar.
+        TemporaryDGIIError: Error transitorio (red/5xx/429) — seguro reintentar.
+        ECFRejectionError: El emisor rechazó la aprobación.
+    """
+    if url_aceptacion:
+        url = url_aceptacion.rstrip("/") + EMISOR_ACEPTACION_ENDPOINT
+    else:
+        base_url = get_base_url(ambiente)
+        if base_url.endswith("/testecf"):
+            url = f"{EMISOR_RECEPTOR_BASE}{EMISOR_ENVIO_ACEPTACION_TEST}"
+        else:
+            raise ECFSubmitError(
+                "El envío de ACECF requiere la URL de aprobación comercial del "
+                "emisor (url_aceptacion, del Directorio DGII) fuera del ambiente "
+                "de pre-certificación."
+            )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    try:
+        resp = httpx.post(
+            url,
+            headers=headers,
+            files={"xml": ("acecf_firmado.xml", signed_xml, "application/xml")},
+            timeout=timeout,
+            follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise ECFSubmitTimeoutError(
+            f"Timeout al enviar ACECF: {exc} — resultado incierto, no reintentar."
+        ) from exc
+    except httpx.RequestError as exc:
+        raise TemporaryDGIIError(
+            f"Error de red al enviar ACECF: {exc} — el request no llegó al emisor."
+        ) from exc
+
+    if resp.status_code >= 500:
+        raise TemporaryDGIIError(
+            f"HTTP {resp.status_code} al enviar ACECF: {resp.text[:300]}",
+            status_code=resp.status_code,
+        )
+    if resp.status_code == 429:
+        retry_after = resp.headers.get("Retry-After")
+        raise TemporaryDGIIError(
+            f"HTTP 429 (rate limited) al enviar ACECF: {resp.text[:300]}",
+            retry_after=retry_after,
+            status_code=429,
+        )
+    if resp.status_code == 400:
+        return _parse_response(resp, ECFRejectionError)
+    if resp.status_code not in (200, 201):
+        raise PermanentRejectionError(
+            f"HTTP {resp.status_code} al enviar ACECF: {resp.text[:300]}",
+            status_code=resp.status_code,
+        )
+
+    return _parse_response(resp, ECFRejectionError)
+
+
+@retry_dgii()
+def consulta_directorio_listado(
+    token: str,
+    *,
+    ambiente: int = 1,
+    timeout: float = REQUEST_TIMEOUT,
+) -> list[dict]:
+    """Consulta Directorio de Servicios — listado de contribuyentes autorizados.
+
+    Retorna todos los contribuyentes electrónicos autorizados con las URLs de
+    sus servicios de recepción, aprobación comercial y autenticación.
+
+    Args:
+        token: Token de autenticación (bearer).
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
+        timeout: Timeout en segundos.
+
+    Returns:
+        list de dicts con {nombre, rnc, urlRecepcion, urlAceptacion, urlOpcional}.
+    """
+    base_url = get_base_url(ambiente)
+    url = f"{base_url}{DIRECTORIO_LISTADO_ENDPOINT}"
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        resp = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar directorio: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar directorio: {exc}") from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar directorio: {resp.text[:300]}"
+        )
+    return _parse_response_list(resp)
+
+
+@retry_dgii()
+def consulta_directorio_por_rnc(
+    rnc: str,
+    token: str,
+    *,
+    ambiente: int = 1,
+    timeout: float = REQUEST_TIMEOUT,
+) -> list[dict]:
+    """Consulta Directorio de Servicios filtrando por RNC.
+
+    Retorna las URLs de recepción, aprobación comercial y autenticación
+    (opcional) del contribuyente indicado, si está autorizado como electrónico.
+    Es la vía oficial para obtener `url_receptor` al enviar un ARECF/ACECF.
+
+    Args:
+        rnc: RNC del contribuyente a consultar.
+        token: Token de autenticación (bearer).
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
+        timeout: Timeout en segundos.
+
+    Returns:
+        list de dicts con {nombre, rnc, urlRecepcion, urlAceptacion, urlOpcional}.
+    """
+    base_url = get_base_url(ambiente)
+    url = f"{base_url}{DIRECTORIO_RNC_ENDPOINT}"
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        resp = httpx.get(
+            url, params={"RNC": rnc}, headers=headers,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(
+            f"Timeout al consultar directorio por RNC {rnc}: {exc}"
+        ) from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(
+            f"Error de red al consultar directorio por RNC {rnc}: {exc}"
+        ) from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar directorio por RNC {rnc}: "
+            f"{resp.text[:300]}"
+        )
+    return _parse_response_list(resp)
+
+
+def consulta_timbre(
+    rnc_emisor: str,
+    encf: str,
+    rnc_comprador: str,
+    fecha_emision: str,
+    monto_total: str,
+    fecha_firma: str,
+    codigo_seguridad: str,
+    *,
+    ambiente: int = 1,
+    timeout: float = REQUEST_TIMEOUT,
+) -> str:
+    """Consulta Timbre (QR) — validez de un e-CF según su representación impresa.
+
+    Construye la URL oficial del timbre de un e-CF (la misma que codifica el
+    QR de la RI) y devuelve el estatus reportado por la DGII.
+
+    Args:
+        rnc_emisor: RNC del emisor.
+        encf: Número de comprobante fiscal electrónico.
+        rnc_comprador: RNC del comprador.
+        fecha_emision: Fecha de emisión en formato dd-MM-yyyy.
+        monto_total: Monto total con 2 decimales (p. ej. "1500.00").
+        fecha_firma: Fecha y hora de firma dd-MM-yyyy HH:mm:ss.
+        codigo_seguridad: Código de seguridad (6 caracteres).
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
+        timeout: Timeout en segundos.
+
+    Returns:
+        Texto del estatus (p. ej. "Aceptado", "Rechazado",
+        "No fue encontrada la factura (e-CF)").
+    """
+    base_url = get_base_url(ambiente)
+    params = {
+        "rncemisor": rnc_emisor,
+        "rnccomprador": rnc_comprador,
+        "encf": encf,
+        "fechaemision": fecha_emision,
+        "montototal": monto_total,
+        "fechafirma": fecha_firma,
+        "codigoseguridad": codigo_seguridad,
+    }
+    try:
+        resp = httpx.get(
+            f"{base_url}/{TIMBRE_PATH}", params=params,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar timbre: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar timbre: {exc}") from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar timbre: {resp.text[:300]}"
+        )
+    return resp.text
+
+
+def consulta_timbre_fc(
+    rnc_emisor: str,
+    encf: str,
+    monto_total: str,
+    codigo_seguridad: str,
+    *,
+    ambiente: int = 1,
+    timeout: float = REQUEST_TIMEOUT,
+) -> str:
+    """Consulta Timbre FC (QR) — validez de un RFCE (tipo 32 < RD$250k).
+
+    Args:
+        rnc_emisor: RNC del emisor.
+        encf: Número de comprobante fiscal electrónico.
+        monto_total: Monto total con 2 decimales (p. ej. "6225.09").
+        codigo_seguridad: Código de seguridad (6 caracteres).
+        ambiente: Ambiente DGII (1=TEST, 2=CERTIFICACION, 3=PRODUCCION).
+        timeout: Timeout en segundos.
+
+    Returns:
+        Texto del estatus del RFCE.
+    """
+    base_url = get_rfce_base_url(ambiente)
+    params = {
+        "rncemisor": rnc_emisor,
+        "encf": encf,
+        "montototal": monto_total,
+        "codigoseguridad": codigo_seguridad,
+    }
+    try:
+        resp = httpx.get(
+            f"{base_url}/{TIMBRE_FC_PATH}", params=params,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar timbre FC: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar timbre FC: {exc}") from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar timbre FC: {resp.text[:300]}"
+        )
+    return resp.text
+
+
+@retry_dgii()
+def estatus_servicios(
+    api_key: str,
+    *,
+    timeout: float = REQUEST_TIMEOUT,
+) -> list[dict]:
+    """Estatus de los servicios de facturación electrónica de la DGII.
+
+    Requiere una APIKEY entregada por la DGII. Se envía como
+    `Authorization: Apikey {api_key}`.
+
+    Returns:
+        list de dicts con {servicio, estatus, ambiente}.
+    """
+    url = f"{STATUS_BASE}{STATUS_OBTENER_ESTATUS}"
+    headers = {"Authorization": f"Apikey {api_key}"}
+    try:
+        resp = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al consultar estatus de servicios: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al consultar estatus: {exc}") from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar estatus: {resp.text[:300]}"
+        )
+    return _parse_response_list(resp)
+
+
+@retry_dgii()
+def ventanas_mantenimiento(
+    api_key: str,
+    *,
+    timeout: float = REQUEST_TIMEOUT,
+) -> list[dict]:
+    """Ventanas de mantenimiento programadas de los servicios DGII.
+
+    Returns:
+        list de dicts con {ambiente, horaInicio, horaFin, dias}.
+    """
+    url = f"{STATUS_BASE}{STATUS_VENTANAS_MANTENIMIENTO}"
+    headers = {"Authorization": f"Apikey {api_key}"}
+    try:
+        resp = httpx.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(
+            f"Timeout al consultar ventanas de mantenimiento: {exc}"
+        ) from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(
+            f"Error de red al consultar ventanas de mantenimiento: {exc}"
+        ) from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al consultar ventanas de mantenimiento: "
+            f"{resp.text[:300]}"
+        )
+    return _parse_response_list(resp)
+
+
+@retry_dgii()
+def verificar_estado(
+    api_key: str,
+    *,
+    ambiente: int = 1,
+    timeout: float = REQUEST_TIMEOUT,
+) -> str:
+    """Verifica si los servicios DGII están en ventana de mantenimiento.
+
+    Args:
+        api_key: APIKEY DGII para el servicio de estatus.
+        ambiente: 1=PreCertificacion, 2=Producción, 3=Certificación.
+        timeout: Timeout en segundos.
+
+    Returns:
+        "Disponible" (sin mantenimiento) o "No Disponible" (en mantenimiento).
+    """
+    url = f"{STATUS_BASE}{STATUS_VERIFICAR_ESTADO}"
+    headers = {"Authorization": f"Apikey {api_key}"}
+    try:
+        resp = httpx.get(
+            url, params={"ambiente": ambiente}, headers=headers,
+            timeout=timeout, follow_redirects=True,
+        )
+    except httpx.TimeoutException as exc:
+        raise TrackIdQueryError(f"Timeout al verificar estado DGII: {exc}") from exc
+    except httpx.RequestError as exc:
+        raise TrackIdQueryError(f"Error de red al verificar estado DGII: {exc}") from exc
+    if resp.status_code != 200:
+        raise TrackIdQueryError(
+            f"HTTP {resp.status_code} al verificar estado: {resp.text[:300]}"
+        )
+    return resp.text.strip()
+
+
 def _raise_dgii_error(error_cls: type, message: str, resp: httpx.Response, data) -> None:
     """Crea y lanza una excepción DGII adjuntando status_code y dgii_code."""
     err = error_cls(message)
@@ -738,6 +1126,47 @@ def _raise_dgii_error(error_cls: type, message: str, resp: httpx.Response, data)
     if isinstance(data, dict) and err.dgii_code is None:
         err.dgii_code = data.get("codigo") or data.get("Codigo")
     raise err
+
+
+def _raise_dgii_recoverable(message: str, resp: httpx.Response, data) -> None:
+    """Lanza RecoverableError (rechazo corregible, ESCAFO 64 / EsRetry=1)."""
+    dgii_code = _ESCAFO_CODIGO_ERROR_DATOS
+    if isinstance(data, dict):
+        for m in data.get("mensajes") or data.get("Mensajes") or []:
+            if isinstance(m, dict) and str(m.get("codigo", "")).strip():
+                dgii_code = m.get("codigo")
+                break
+        if data.get("codigo") is not None and not isinstance(dgii_code, (int, float)):
+            dgii_code = data.get("codigo")
+    raise RecoverableError(
+        message,
+        status_code=resp.status_code,
+        dgii_code=dgii_code,
+        es_retry=True,
+    )
+
+
+_ESCAFO_CODIGO_ERROR_DATOS = 64
+
+
+def _es_rechazo_recuperable(data) -> bool:
+    """True si una respuesta de rechazo DGII indica un error CORREGIBLE.
+
+    Señales (según ESCAFO — estados y códigos de la facturación oficial):
+    - `EsRetry`/`esRetry` == 1 en una respuesta con estado RECHAZADO.
+    - `mensajes[]` con un item cuyo `codigo` == 64 (error de datos).
+    """
+    if not isinstance(data, dict):
+        return False
+    if str(data.get("EsRetry", "")).strip() == "1" or str(data.get("esRetry", "")).strip() == "1":
+        return True
+    mensajes = data.get("mensajes") or data.get("Mensajes") or []
+    for m in mensajes:
+        if isinstance(m, dict) and str(m.get("codigo", "")).strip() == str(_ESCAFO_CODIGO_ERROR_DATOS):
+            return True
+        if isinstance(m, dict) and str(m.get("Codigo", "")).strip() == str(_ESCAFO_CODIGO_ERROR_DATOS):
+            return True
+    return False
 
 
 def _parse_response(resp: httpx.Response, error_cls: type) -> dict:
@@ -769,16 +1198,24 @@ def _parse_response(resp: httpx.Response, error_cls: type) -> dict:
                 msg += f": {data}"
             else:
                 msg += f": {resp.text[:300]}"
+            if _es_rechazo_recuperable(data):
+                _raise_dgii_recoverable(msg, resp, data)
             _raise_dgii_error(error_cls, msg, resp, data)
 
         if isinstance(data, dict):
             if "error" in data and data.get("error"):
+                if _es_rechazo_recuperable(data):
+                    _raise_dgii_recoverable(
+                        f"DGII: {data.get('mensaje', data['error'])}", resp, data
+                    )
                 _raise_dgii_error(
                     error_cls, f"DGII: {data.get('mensaje', data['error'])}", resp, data
                 )
             if data.get("codigo") == 2 or data.get("Codigo") == 2:
                 msgs = data.get("mensajes", [])
                 detail = msgs[0].get("valor", "") if msgs else data.get("estado", "")
+                if _es_rechazo_recuperable(data):
+                    _raise_dgii_recoverable(f"DGII rechazó: {detail}", resp, data)
                 _raise_dgii_error(error_cls, f"DGII rechazó: {detail}", resp, data)
             return data
         _raise_dgii_error(error_cls, f"Respuesta inesperada de DGII: {data}", resp, data)
@@ -827,3 +1264,29 @@ def _parse_response_list(resp: httpx.Response) -> list[dict]:
         return items
 
     raise TrackIdQueryError(f"Formato de respuesta no reconocido: {content_type}")
+
+
+__all__ = [
+    "get_base_url",
+    "get_rfce_base_url",
+    "get_access_token",
+    "get_access_token_with_expiry",
+    "submit_ecf",
+    "anular_ecf",
+    "query_result_by_trackid",
+    "query_trackids",
+    "query_status",
+    "submit_rfce",
+    "submit_arecf",
+    "submit_acecf",
+    "consulta_directorio_listado",
+    "consulta_directorio_por_rnc",
+    "consulta_timbre",
+    "consulta_timbre_fc",
+    "estatus_servicios",
+    "ventanas_mantenimiento",
+    "verificar_estado",
+    "TESTECF_BASE",
+    "CERTIFICACION_BASE",
+    "PRODUCCION_BASE",
+]

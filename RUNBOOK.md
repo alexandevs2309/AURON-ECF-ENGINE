@@ -88,6 +88,19 @@ bash tests/validate_digest_node.sh
 
 ## Notas operativas
 
+- **Reporte fiscal 606 (compras)**: el emisor electrónico debe remitir el
+  Formato 606 a la DGII dentro de los primeros 15 días del mes siguiente
+  (Norma General 07-2018). El motor lo genera en TXT con el layout oficial:
+  ```bash
+  python manage.py generar_reporte_606 --rnc 130123456 --periodo 202601 --salida 606_202601.txt
+  # o vía API (autenticado): GET /api/reportes/fiscales/606/?periodo=202601
+  ```
+  El archivo debe validarse con el **pre-validador DGII** antes de remitirlo
+  por la Oficina Virtual. Campos que el motor no conoce (TIPO_BIENES_SERVICIOS,
+  FECHA_PAGO, ITBIS_RETENIDO, retenciones) se emiten en blanco/cero y deben
+  completarse en la planilla antes de validar. Los e-CF autogenerados 43
+  (gastos menores) y 47 (pagos al exterior) no se incluyen (no tienen RNC del
+  proveedor en el motor).
 - **Anti-duplicado**: el guard real es el estado en DB (`enviar` usa
   `select_for_update`). El cache de idempotencia es en memoria (TTL 1 h);
   si el motor reinicia justo tras un timeout, el documento queda

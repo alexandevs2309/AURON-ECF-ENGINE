@@ -61,6 +61,12 @@ from .serializers import (
     BuildECF32Serializer,
     BuildECF33Serializer,
     BuildECF34Serializer,
+    BuildECF41Serializer,
+    BuildECF43Serializer,
+    BuildECF44Serializer,
+    BuildECF45Serializer,
+    BuildECF46Serializer,
+    BuildECF47Serializer,
     CertificadoDigitalReadSerializer,
     CertificadoDigitalSerializer,
     ConsultarEstadoSerializer,
@@ -68,6 +74,7 @@ from .serializers import (
     DocumentoECFSerializer,
     EnviarDocumentoSerializer,
     EnviarAcuseSerializer,
+    EnviarAprobacionSerializer,
     EntradaContingenciaSerializer,
     FirmarDocumentoSerializer,
     RecibirECFSerializer,
@@ -154,13 +161,24 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
     """
     from datetime import datetime, timedelta, timezone
 
-    from ecf_builder import ecf31_to_xml, ecf32_to_xml, ecf33_to_xml, ecf34_to_xml
+    from ecf_builder import (
+        ecf31_to_xml, ecf32_to_xml, ecf33_to_xml, ecf34_to_xml,
+        ecf41_to_xml, ecf43_to_xml, ecf44_to_xml, ecf45_to_xml,
+        ecf46_to_xml, ecf47_to_xml,
+    )
     from ecf_builder.models import (
-        ECF31, ECF32, ECF33, ECF34,
-        Emisor, Totales, Item, ImpuestoAdicional,
-        Comprador31, Comprador32,
-        IdDoc, IdDoc33, IdDoc34,
+        ECF31, ECF32, ECF33, ECF34, ECF41, ECF43, ECF44, ECF45, ECF46, ECF47,
+        Emisor, Totales, Item, Item41, Item43, Item44, Item45, Item46, Item47,
+        ImpuestoAdicional,
+        Comprador31, Comprador32, Comprador41, Comprador44, Comprador45,
+        Comprador46, Comprador47,
+        IdDoc, IdDoc33, IdDoc34, IdDoc41, IdDoc43, IdDoc44, IdDoc45,
+        IdDoc46, IdDoc47,
         InformacionReferencia, FormaDePago,
+        Retencion, CodigosItem, SubDescuento, SubRecargo,
+        OtraMonedaDetalle, OtraMoneda, Subtotal, DescuentoORecargo, Pagina,
+        Transporte, Transporte46, Transporte47, ImpuestoAdicionalItem,
+        Mineria, InformacionesAdicionales,
     )
 
     if fecha_hora_firma is None:
@@ -181,10 +199,10 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
         totales.impuestos_adicionales = [
             ImpuestoAdicional(**ia) for ia in impuestos_adicionales
         ]
-    items = [Item(**item) for item in items_data]
     formas_pago = [FormaDePago(**fp) for fp in formas_pago_data]
 
     if tipo == 31:
+        items = [Item(**item) for item in items_data]
         id_doc = IdDoc(
             tipo_ecf=31,
             encf=data["encf"],
@@ -202,6 +220,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             fecha_hora_firma=fecha_hora_firma,
         )
     elif tipo == 32:
+        items = [Item(**item) for item in items_data]
         id_doc = IdDoc(
             tipo_ecf=32,
             encf=data["encf"],
@@ -219,6 +238,7 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             fecha_hora_firma=fecha_hora_firma,
         )
     elif tipo == 33:
+        items = [Item(**item) for item in items_data]
         informacion_ref = InformacionReferencia(**informacion_ref_data)
         comprador = Comprador32(**comprador_data) if comprador_data else None
         id_doc = IdDoc33(
@@ -234,7 +254,315 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
             items=items, informacion_referencia=informacion_ref,
             fecha_hora_firma=fecha_hora_firma, comprador=comprador,
         )
+    elif tipo == 41:
+        # e-CF 41 (Comprobante de Compras): el Emisor es el comprador real y
+        # la sección Comprador lleva los datos del proveedor informal.
+        comprador = Comprador41(**comprador_data) if comprador_data else None
+        items41 = []
+        for item in items_data:
+            _item = dict(item)
+            ret = _item.pop("retencion", None)
+            _item["retencion"] = Retencion(**ret) if ret else None
+            _item["codigos_item"] = [
+                CodigosItem(**c) for c in (_item.pop("codigos_item", None) or [])
+            ]
+            _item["sub_descuentos"] = [
+                SubDescuento(**s) for s in (_item.pop("sub_descuentos", None) or [])
+            ]
+            _item["sub_recargos"] = [
+                SubRecargo(**s) for s in (_item.pop("sub_recargos", None) or [])
+            ]
+            omd = _item.pop("otra_moneda_detalle", None)
+            _item["otra_moneda_detalle"] = OtraMonedaDetalle(**omd) if omd else None
+            items41.append(Item41(**{k: v for k, v in _item.items() if v is not None}))
+        id_doc = IdDoc41(
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            indicador_monto_gravado=data.get("indicador_monto_gravado"),
+            tipo_pago=data.get("tipo_pago"),
+            fecha_limite_pago=data.get("fecha_limite_pago"),
+            termino_pago=data.get("termino_pago"),
+            tipo_cuenta_pago=data.get("tipo_cuenta_pago"),
+            numero_cuenta_pago=data.get("numero_cuenta_pago"),
+            banco_pago=data.get("banco_pago"),
+            total_paginas=data.get("total_paginas"),
+        )
+        id_doc.formas_pago = formas_pago
+        otra_moneda_data = data.pop("otra_moneda", None)
+        otra_moneda = OtraMoneda(**otra_moneda_data) if otra_moneda_data else None
+        subtotales = [Subtotal(**s) for s in (data.pop("subtotales", None) or [])]
+        descuentos = [
+            DescuentoORecargo(**d) for d in (data.pop("descuentos_o_recargos", None) or [])
+        ]
+        paginas = [Pagina(**p) for p in (data.pop("paginas", None) or [])]
+        informacion_ref = (
+            InformacionReferencia(**informacion_ref_data) if informacion_ref_data else None
+        )
+        doc_model = ECF41(
+            id_doc=id_doc, emisor=emisor, comprador=comprador,
+            totales=totales, items=items41,
+            fecha_hora_firma=fecha_hora_firma,
+            otra_moneda=otra_moneda,
+            subtotales=subtotales, descuentos_o_recargos=descuentos,
+            paginas=paginas, informacion_referencia=informacion_ref,
+        )
+    elif tipo == 43:
+        # e-CF 43 (Gastos Menores Electrónico): sin sección Comprador, ítems
+        # 100% exentos (IF=4), Totales sin gravado/ITBIS.
+        items43 = []
+        for item in items_data:
+            _item = dict(item)
+            _item["codigos_item"] = [
+                CodigosItem(**c) for c in (_item.pop("codigos_item", None) or [])
+            ]
+            omd = _item.pop("otra_moneda_detalle", None)
+            _item["otra_moneda_detalle"] = OtraMonedaDetalle(**omd) if omd else None
+            items43.append(Item43(**{k: v for k, v in _item.items() if v is not None}))
+        id_doc = IdDoc43(
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            tipo_pago=data.get("tipo_pago"),
+            total_paginas=data.get("total_paginas"),
+        )
+        otra_moneda_data = data.pop("otra_moneda", None)
+        otra_moneda = OtraMoneda(**otra_moneda_data) if otra_moneda_data else None
+        subtotales = [Subtotal(**s) for s in (data.pop("subtotales", None) or [])]
+        paginas = [Pagina(**p) for p in (data.pop("paginas", None) or [])]
+        informacion_ref = (
+            InformacionReferencia(**informacion_ref_data) if informacion_ref_data else None
+        )
+        doc_model = ECF43(
+            id_doc=id_doc, emisor=emisor,
+            totales=totales, items=items43,
+            fecha_hora_firma=fecha_hora_firma,
+            otra_moneda=otra_moneda,
+            subtotales=subtotales,
+            paginas=paginas, informacion_referencia=informacion_ref,
+        )
+    elif tipo == 44:
+        # e-CF 44 (Regímenes Especiales): Comprador obligatorio, Transporte opcional,
+        # Ítems 100% exentos (IF=4), Totales con ImpuestoAdicional.
+        items44 = []
+        for item in items_data:
+            _item = dict(item)
+            _item["codigos_item"] = [
+                CodigosItem(**c) for c in (_item.pop("codigos_item", None) or [])
+            ]
+            _item["sub_descuentos"] = [
+                SubDescuento(**s) for s in (_item.pop("sub_descuentos", None) or [])
+            ]
+            _item["sub_recargos"] = [
+                SubRecargo(**s) for s in (_item.pop("sub_recargos", None) or [])
+            ]
+            _item["impuestos_adicionales"] = [
+                ImpuestoAdicionalItem(**ia) for ia in (_item.pop("impuestos_adicionales", None) or [])
+            ]
+            omd = _item.pop("otra_moneda_detalle", None)
+            _item["otra_moneda_detalle"] = OtraMonedaDetalle(**omd) if omd else None
+            items44.append(Item44(**{k: v for k, v in _item.items() if v is not None}))
+        id_doc = IdDoc44(
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            indicador_servicio_todo_incluido=data.get("indicador_servicio_todo_incluido"),
+            tipo_ingresos=data.get("tipo_ingresos"),
+            tipo_pago=data.get("tipo_pago"),
+            fecha_limite_pago=data.get("fecha_limite_pago"),
+            termino_pago=data.get("termino_pago"),
+            fecha_desde=data.get("fecha_desde"),
+            fecha_hasta=data.get("fecha_hasta"),
+            total_paginas=data.get("total_paginas"),
+        )
+        id_doc.formas_pago = formas_pago
+        comprador = Comprador44(**comprador_data) if comprador_data else None
+        transporte_data = data.pop("transporte", None)
+        transporte = Transporte(**transporte_data) if transporte_data else None
+        otra_moneda_data = data.pop("otra_moneda", None)
+        otra_moneda = OtraMoneda(**otra_moneda_data) if otra_moneda_data else None
+        subtotales = [Subtotal(**s) for s in (data.pop("subtotales", None) or [])]
+        descuentos = [
+            DescuentoORecargo(**d) for d in (data.pop("descuentos_o_recargos", None) or [])
+        ]
+        paginas = [Pagina(**p) for p in (data.pop("paginas", None) or [])]
+        informacion_ref = (
+            InformacionReferencia(**informacion_ref_data) if informacion_ref_data else None
+        )
+        doc_model = ECF44(
+            id_doc=id_doc, emisor=emisor, comprador=comprador, transporte=transporte,
+            totales=totales, items=items44,
+            fecha_hora_firma=fecha_hora_firma,
+            otra_moneda=otra_moneda,
+            subtotales=subtotales, descuentos_o_recargos=descuentos,
+            paginas=paginas, informacion_referencia=informacion_ref,
+        )
+    elif tipo == 45:
+        # e-CF 45 (Gubernamental): Comprador obligatorio con RNC, Ítems con
+        # Retencion obligatoria, Subtotales/Paginación con gravado/ITBIS/impuesto
+        # adicional, DescuentosORecargos con IndicadorNorma1007.
+        items45 = []
+        for item in items_data:
+            _item = dict(item)
+            ret = _item.pop("retencion", None)
+            _item["retencion"] = Retencion(**ret) if ret else None
+            _item["codigos_item"] = [
+                CodigosItem(**c) for c in (_item.pop("codigos_item", None) or [])
+            ]
+            _item["sub_descuentos"] = [
+                SubDescuento(**s) for s in (_item.pop("sub_descuentos", None) or [])
+            ]
+            _item["sub_recargos"] = [
+                SubRecargo(**s) for s in (_item.pop("sub_recargos", None) or [])
+            ]
+            omd = _item.pop("otra_moneda_detalle", None)
+            _item["otra_moneda_detalle"] = OtraMonedaDetalle(**omd) if omd else None
+            items45.append(Item45(**{k: v for k, v in _item.items() if v is not None}))
+        id_doc = IdDoc45(
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            indicador_monto_gravado=data.get("indicador_monto_gravado"),
+            indicador_servicio_todo_incluido=data.get("indicador_servicio_todo_incluido"),
+            tipo_ingresos=data.get("tipo_ingresos"),
+            tipo_pago=data.get("tipo_pago"),
+            fecha_limite_pago=data.get("fecha_limite_pago"),
+            termino_pago=data.get("termino_pago"),
+            fecha_desde=data.get("fecha_desde"),
+            fecha_hasta=data.get("fecha_hasta"),
+            total_paginas=data.get("total_paginas"),
+        )
+        id_doc.formas_pago = formas_pago
+        comprador = Comprador45(**comprador_data) if comprador_data else None
+        otra_moneda_data = data.pop("otra_moneda", None)
+        otra_moneda = OtraMoneda(**otra_moneda_data) if otra_moneda_data else None
+        subtotales = [Subtotal(**s) for s in (data.pop("subtotales", None) or [])]
+        descuentos = [
+            DescuentoORecargo(**d) for d in (data.pop("descuentos_o_recargos", None) or [])
+        ]
+        paginas = [Pagina(**p) for p in (data.pop("paginas", None) or [])]
+        informacion_ref = (
+            InformacionReferencia(**informacion_ref_data) if informacion_ref_data else None
+        )
+        doc_model = ECF45(
+            id_doc=id_doc, emisor=emisor, comprador=comprador,
+            totales=totales, items=items45,
+            fecha_hora_firma=fecha_hora_firma,
+            otra_moneda=otra_moneda,
+            subtotales=subtotales, descuentos_o_recargos=descuentos,
+            paginas=paginas, informacion_referencia=informacion_ref,
+        )
+    elif tipo == 46:
+        # e-CF 46 (Exportaciones): Comprador con RNC opcional o IdentificadorExtranjero,
+        # InformacionesAdicionales export-specific, Transporte con ViaTransporte,
+        # Ítems SIN Retencion pero CON Mineria (opcional), Totales con ITBIS3
+        # (MontoGravadoI3/ITBIS3/TotalITBIS3), DescuentosORecargos SIN IndicadorNorma1007.
+        items46 = []
+        for item in items_data:
+            _item = dict(item)
+            _item["codigos_item"] = [
+                CodigosItem(**c) for c in (_item.pop("codigos_item", None) or [])
+            ]
+            _item["sub_descuentos"] = [
+                SubDescuento(**s) for s in (_item.pop("sub_descuentos", None) or [])
+            ]
+            _item["sub_recargos"] = [
+                SubRecargo(**s) for s in (_item.pop("sub_recargos", None) or [])
+            ]
+            mn = _item.pop("mineria", None)
+            _item["mineria"] = Mineria(**mn) if mn else None
+            omd = _item.pop("otra_moneda_detalle", None)
+            _item["otra_moneda_detalle"] = OtraMonedaDetalle(**omd) if omd else None
+            items46.append(Item46(**{k: v for k, v in _item.items() if v is not None}))
+        id_doc = IdDoc46(
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            indicador_envio_diferido=data.get("indicador_envio_diferido"),
+            tipo_ingresos=data.get("tipo_ingresos"),
+            tipo_pago=data.get("tipo_pago"),
+            fecha_limite_pago=data.get("fecha_limite_pago"),
+            termino_pago=data.get("termino_pago"),
+            tipo_cuenta_pago=data.get("tipo_cuenta_pago"),
+            numero_cuenta_pago=data.get("numero_cuenta_pago"),
+            banco_pago=data.get("banco_pago"),
+            fecha_desde=data.get("fecha_desde"),
+            fecha_hasta=data.get("fecha_hasta"),
+            total_paginas=data.get("total_paginas"),
+        )
+        id_doc.formas_pago = formas_pago
+        comprador = Comprador46(**comprador_data) if comprador_data else None
+        info_adic_data = data.pop("informaciones_adicionales", None)
+        informaciones_adicionales = (
+            InformacionesAdicionales(**info_adic_data) if info_adic_data else None
+        )
+        transporte_data = data.pop("transporte", None)
+        transporte = Transporte46(**transporte_data) if transporte_data else None
+        otra_moneda_data = data.pop("otra_moneda", None)
+        otra_moneda = OtraMoneda(**otra_moneda_data) if otra_moneda_data else None
+        subtotales = [Subtotal(**s) for s in (data.pop("subtotales", None) or [])]
+        descuentos = [
+            DescuentoORecargo(**d) for d in (data.pop("descuentos_o_recargos", None) or [])
+        ]
+        paginas = [Pagina(**p) for p in (data.pop("paginas", None) or [])]
+        informacion_ref = (
+            InformacionReferencia(**informacion_ref_data) if informacion_ref_data else None
+        )
+        doc_model = ECF46(
+            id_doc=id_doc, emisor=emisor, comprador=comprador,
+            informaciones_adicionales=informaciones_adicionales,
+            transporte=transporte, totales=totales, items=items46,
+            fecha_hora_firma=fecha_hora_firma,
+            otra_moneda=otra_moneda,
+            subtotales=subtotales, descuentos_o_recargos=descuentos,
+            paginas=paginas, informacion_referencia=informacion_ref,
+        )
+    elif tipo == 47:
+        # e-CF 47 (Pagos al Exterior): Comprador opcional (solo IdentificadorExtranjero
+        # + RazonSocialComprador), Transporte solo PaisDestino, Ítems exentos (IF=4)
+        # con Retencion de ISR OBLIGATORIA, Totales con MontoExento + TotalISRRetencion.
+        items47 = []
+        for item in items_data:
+            _item = dict(item)
+            ret = _item.pop("retencion", None)
+            _item["retencion"] = Retencion(**ret) if ret else None
+            _item["codigos_item"] = [
+                CodigosItem(**c) for c in (_item.pop("codigos_item", None) or [])
+            ]
+            omd = _item.pop("otra_moneda_detalle", None)
+            _item["otra_moneda_detalle"] = OtraMonedaDetalle(**omd) if omd else None
+            items47.append(Item47(**{k: v for k, v in _item.items() if v is not None}))
+        id_doc = IdDoc47(
+            encf=data["encf"],
+            fecha_vencimiento_secuencia=data["fecha_vencimiento_secuencia"],
+            tipo_pago=data.get("tipo_pago"),
+            fecha_limite_pago=data.get("fecha_limite_pago"),
+            termino_pago=data.get("termino_pago"),
+            tipo_cuenta_pago=data.get("tipo_cuenta_pago"),
+            numero_cuenta_pago=data.get("numero_cuenta_pago"),
+            banco_pago=data.get("banco_pago"),
+            fecha_desde=data.get("fecha_desde"),
+            fecha_hasta=data.get("fecha_hasta"),
+            total_paginas=data.get("total_paginas"),
+        )
+        id_doc.formas_pago = formas_pago
+        comprador = Comprador47(**comprador_data) if comprador_data else None
+        transporte_data = data.pop("transporte", None)
+        transporte = Transporte47(**transporte_data) if transporte_data else None
+        otra_moneda_data = data.pop("otra_moneda", None)
+        otra_moneda = OtraMoneda(**otra_moneda_data) if otra_moneda_data else None
+        subtotales = [Subtotal(**s) for s in (data.pop("subtotales", None) or [])]
+        paginas = [Pagina(**p) for p in (data.pop("paginas", None) or [])]
+        informacion_ref = (
+            InformacionReferencia(**informacion_ref_data) if informacion_ref_data else None
+        )
+        doc_model = ECF47(
+            id_doc=id_doc, emisor=emisor, comprador=comprador,
+            transporte=transporte, totales=totales, items=items47,
+            fecha_hora_firma=fecha_hora_firma,
+            otra_moneda=otra_moneda,
+            subtotales=subtotales,
+            paginas=paginas, informacion_referencia=informacion_ref,
+        )
     else:
+        items = [Item(**item) for item in items_data]
         informacion_ref = InformacionReferencia(**informacion_ref_data)
         comprador = Comprador32(**comprador_data) if comprador_data else None
         id_doc = IdDoc34(
@@ -252,7 +580,18 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
 
     _validar_fiscal_totales(doc_model)
 
-    builders = {31: ecf31_to_xml, 32: ecf32_to_xml, 33: ecf33_to_xml, 34: ecf34_to_xml}
+    builders = {
+        31: ecf31_to_xml,
+        32: ecf32_to_xml,
+        33: ecf33_to_xml,
+        34: ecf34_to_xml,
+        41: ecf41_to_xml,
+        43: ecf43_to_xml,
+        44: ecf44_to_xml,
+        45: ecf45_to_xml,
+        46: ecf46_to_xml,
+        47: ecf47_to_xml,
+    }
     xml_bytes = builders[tipo](doc_model)
     return xml_bytes, fecha_hora_firma
 
@@ -260,14 +599,35 @@ def _construir_xml(tipo: int, data: dict, fecha_hora_firma: str | None = None):
 def _validar_fiscal_totales(doc_model) -> None:
     """Valida la coherencia aritmética de Totales antes de generar el XML.
 
-    ITBIS = MontoGravadoTotal * 18% (o * 18/118 si IndicadorMontoGravado=1),
-    MontoTotal = gravado + exento + ITBIS + adicional, ValorPagar = MontoTotal.
+    Tipos 31-41: TotalITBIS = MontoGravadoTotal * 18% (MontoGravadoTotal es la
+    base, neta si IndicadorMontoGravado=1), MontoTotal = gravado + exento +
+    ITBIS + adicional, ValorPagar = MontoTotal.
+
+    Tipo 43 (Gastos Menores): sin gravado/ITBIS. MontoTotal = MontoExento,
+    MontoPeriodo = MontoTotal, ValorPagar = MontoTotal - MontoAvancePago ±
+    SaldoAnterior (campos 110/112/115 DGII). La regla 31-41 queda intacta.
+
+    Tipo 47 (Pagos al Exterior): mismo esquema que el 43 (ítems exentos, sin
+    gravado/ITBIS); el TotalISRRetencion es informativo y no afecta la
+    cuadratura. La regla 31-41 queda intacta.
+
     Lanza ValueError con el detalle si hay inconsistencia.
     """
-    from ecf_builder.fiscal import validar_totales
+    from ecf_builder.fiscal import validar_totales, validar_totales_gastos_menores
 
     t = doc_model.totales
     id_doc = doc_model.id_doc
+    if getattr(id_doc, "tipo_ecf", None) in (43, 47):
+        validar_totales_gastos_menores(
+            monto_total=t.monto_total,
+            monto_exento=t.monto_exento,
+            monto_periodo=t.monto_periodo,
+            saldo_anterior=t.saldo_anterior,
+            monto_avance_pago=t.monto_avance_pago,
+            valor_pagar=t.valor_pagar,
+        )
+        return
+
     validar_totales(
         monto_total=t.monto_total,
         monto_gravado_total=t.monto_gravado_total,
@@ -345,6 +705,10 @@ def _enviar_documento_batch(doc: DocumentoECF, token: str):
 
     if not doc.xml_signed:
         return "error", "Documento sin XML firmado."
+
+    error_canal = _error_canal_rfce(doc)
+    if error_canal:
+        return "error", error_canal
 
     try:
         with transaction.atomic():
@@ -550,6 +914,53 @@ def _token_de(request, data: dict, doc: DocumentoECF) -> str:
     if token:
         return token
     return _obtener_token_dgii(doc)
+
+
+# ── Ruteo RFCE (tipo 32 < RD$250,000.00) ──────────────────────────────
+# Per la DGII, las facturas de consumo (tipo 32) con monto total < 250k se
+# envían como RFCE, no como e-CF 32 completo. Estas helpers evitan que un
+# 32 "pequeño" salga por el canal equivocado.
+
+UMBRAL_RFCE = 250000
+
+
+def _monto_total_ecf32(doc: DocumentoECF):
+    """Monto total (Decimal) de un e-CF 32 parseando el XML almacenado, o None."""
+    from decimal import Decimal
+
+    from ecf_builder.fiscal import to_decimal
+    from ecf_builder.resumen_consumo import resumen_de_ecf32
+
+    for field in ("xml_signed", "xml_unsigned"):
+        raw = getattr(doc, field, None)
+        if not raw:
+            continue
+        try:
+            resumen = resumen_de_ecf32(bytes(raw))
+        except Exception:
+            continue
+        if to_decimal(resumen.monto_total) is not None:
+            return Decimal(resumen.monto_total)
+    return None
+
+
+def _error_canal_rfce(doc: DocumentoECF) -> str | None:
+    """Devuelve un mensaje de error si el e-CF 32 debe enviarse como RFCE.
+
+    Un tipo 32 con monto total < RD$250,000.00 NO puede enviarse con
+    /enviar/ o /reenviar/; debe usar la acción /rfce/. Devuelve None si el
+    envío como e-CF completo es correcto (tipo ≠ 32, o monto ≥ umbral, o
+    monto no determinable).
+    """
+    if doc.tipo_documento != 32:
+        return None
+    monto = _monto_total_ecf32(doc)
+    if monto is None or monto >= UMBRAL_RFCE:
+        return None
+    return (
+        "El e-CF tipo 32 con monto total menor a RD$250,000.00 debe enviarse "
+        "como RFCE usando la acción /rfce/ (POST /api/documentos/{id}/rfce/)."
+    )
 
 
 
@@ -922,7 +1333,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             tipo = int(tipo_raw)
         except (TypeError, ValueError):
             return Response(
-                {"error": "Campo 'tipo' es obligatorio (31 | 32 | 33 | 34)."},
+                {"error": "Campo 'tipo' es obligatorio (31 | 32 | 33 | 34 | 41 | 43 | 44 | 45 | 46 | 47)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -931,11 +1342,17 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
             32: BuildECF32Serializer,
             33: BuildECF33Serializer,
             34: BuildECF34Serializer,
+            41: BuildECF41Serializer,
+            43: BuildECF43Serializer,
+            44: BuildECF44Serializer,
+            45: BuildECF45Serializer,
+            46: BuildECF46Serializer,
+            47: BuildECF47Serializer,
         }
         serializer_cls = BUILDERS.get(tipo)
         if not serializer_cls:
             return Response(
-                {"error": f"Tipo {tipo} no soportado. Use 31, 32, 33 o 34."},
+                {"error": f"Tipo {tipo} no soportado. Use 31, 32, 33, 34, 41, 43, 44, 45, 46 o 47."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1044,6 +1461,13 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
         if not doc.xml_signed:
             return Response(
                 {"error": "El documento no está firmado."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        error_canal = _error_canal_rfce(doc)
+        if error_canal:
+            return Response(
+                {"error": error_canal},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1466,6 +1890,12 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
 
         try:
             from django.db import transaction
+            from ecf_builder.resumen_consumo import (
+                resumen_de_ecf32,
+                codigo_seguridad_cf,
+            )
+            from ecf_builder import rfce_to_xml
+            from ecf_signing import sign_ecf
             from ecf_dgii_client.client import submit_rfce
             from ecf_dgii_client.exceptions import (
                 ECFRejectionError,
@@ -1495,9 +1925,45 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
+                monto_ecf32 = _monto_total_ecf32(doc)
+                if monto_ecf32 is not None and monto_ecf32 >= UMBRAL_RFCE:
+                    return Response(
+                        {"error": (
+                            "RFCE solo aplica a facturas de consumo (tipo 32) con "
+                            "monto total menor a RD$250,000.00. Envíe el e-CF 32 "
+                            "completo con la acción /enviar/."
+                        )},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                # 1. Derivar el resumen (RFCE) del e-CF 32 firmado ya almacenado.
+                source = bytes(doc.xml_signed)
+                resumen = resumen_de_ecf32(source)
+                resumen.codigo_seguridad = codigo_seguridad_cf(source)
+
+                # 2. Construir el XML del RFCE (se valida contra el XSD RFCE 32).
+                xml_unsigned = rfce_to_xml(resumen)
+
+                # 3. Firmar el RFCE con el certificado digital activo del emisor.
+                cert = CertificadoDigital.objects.filter(
+                    tenant=doc.tenant, estado="activo",
+                ).order_by("-fecha_activacion").first()
+                if cert is None:
+                    return Response(
+                        {"error": "No hay un certificado digital activo para firmar el RFCE."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                password = cert.get_password()
+                xml_firmado = sign_ecf(
+                    xml_unsigned,
+                    cert.get_p12_bytes(password),
+                    password,
+                    inject_fecha_hora_firma=False,
+                )
+
                 with dgii_rate_limit():
                     result = submit_rfce(
-                        bytes(doc.xml_signed),
+                        xml_firmado,
                         _token_de(request, ser.validated_data, doc),
                         ambiente=doc.tenant.ambiente,
                     )
@@ -1604,7 +2070,8 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
     description=(
         "Construye un e-CF XML sin firmar desde datos JSON estructurados.\n\n"
         "Tipos disponibles: 31 (Factura Crédito Fiscal), 32 (Factura Consumo), "
-        "33 (Nota Débito), 34 (Nota Crédito).\n\n"
+        "33 (Nota Débito), 34 (Nota Crédito), 41 (Comprobante de Compras), "
+        "43 (Gastos Menores).\n\n"
         "Retorna el XML como string en campo 'xml' junto con la fecha_hora_firma."
     ),
     tags=["Build XML"],
@@ -1618,7 +2085,7 @@ class DocumentoECFViewSet(viewsets.ModelViewSet):
 class BuildXMLView(APIView):
     """POST /api/build/{tipo}/ — construye XML sin firmar desde datos JSON.
 
-    Tipos: 31, 32, 33, 34.
+    Tipos: 31, 32, 33, 34, 41, 43, 44, 45, 46, 47.
     Retorna el XML como string en campo 'xml'.
     """
     permission_classes = [permissions.IsAuthenticated, IsEmisor]
@@ -1631,11 +2098,17 @@ class BuildXMLView(APIView):
             32: BuildECF32Serializer,
             33: BuildECF33Serializer,
             34: BuildECF34Serializer,
+            41: BuildECF41Serializer,
+            43: BuildECF43Serializer,
+            44: BuildECF44Serializer,
+            45: BuildECF45Serializer,
+            46: BuildECF46Serializer,
+            47: BuildECF47Serializer,
         }
 
         if tipo not in BUILDERS:
             return Response(
-                {"error": f"Tipo {tipo} no soportado. Use 31, 32, 33 o 34."},
+                {"error": f"Tipo {tipo} no soportado. Use 31, 32, 33, 34, 41, 43, 44, 45, 46 o 47."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -2012,6 +2485,117 @@ class EnviarAcuseView(APIView):
         return Response({
             "id": recibido.pk, "encf": recibido.encf,
             "acuse_estado": "enviado",
+            "respuesta": resultado,
+        })
+
+
+@extend_schema(
+    summary="Aprobar o rechazar comercialmente un e-CF recibido (ACECF)",
+    description=(
+        "Genera, firma y envía la Aprobación Comercial (ACECF) para el e-CF "
+        "recibido. Estado 1 = Aceptado, Estado 2 = Rechazado (con "
+        "DetalleMotivoRechazo). Se firma con el certificado .p12 del tenant "
+        "receptor y se envía a la URL de recepción del emisor.\n\n"
+        "El e-CF recibido debe pertenecer al tenant del usuario autenticado."
+    ),
+    tags=["Receptor"],
+    request=EnviarAprobacionSerializer,
+)
+class EnviarAprobacionView(APIView):
+    """POST /api/recibir/{id}/aprobacion/ — genera, firma y envía el ACECF."""
+    permission_classes = [permissions.IsAuthenticated, IsEmisor]
+
+    def post(self, request, pk):
+        profile = _resolve_profile(request)
+        if profile is None:
+            return Response({"error": "No autenticado."}, status=status.HTTP_401_UNAUTHORIZED)
+
+        qs = DocumentoECFRecibido.objects.all()
+        if not profile.is_super_admin:
+            qs = qs.filter(tenant_id=profile.tenant_id)
+        recibido = qs.select_related("tenant").filter(pk=pk).first()
+        if recibido is None:
+            return Response({"error": "e-CF recibido no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+
+        tenant = recibido.tenant
+        cert = (
+            CertificadoDigital.objects.filter(tenant=tenant, estado="activo")
+            .order_by("-fecha_activacion")
+            .first()
+        )
+        if cert is None:
+            return Response(
+                {"error": "El tenant receptor no tiene un certificado digital activo."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ser = EnviarAprobacionSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        data = ser.validated_data
+
+        from datetime import datetime as dt
+        from ecf_builder.aprobacion import AprobacionComercial, acecf_to_xml
+        from ecf_signing import sign_ecf
+
+        aprobacion = AprobacionComercial(
+            rnc_emisor=recibido.rnc_emisor,
+            encf=recibido.encf,
+            fecha_emision=(
+                recibido.fecha_emision.strftime("%d-%m-%Y")
+                if recibido.fecha_emision else ""
+            ),
+            monto_total=recibido.monto_total,
+            rnc_comprador=tenant.rnc,
+            estado=data["estado"],
+            detalle_motivo_rechazo=data.get("detalle_motivo_rechazo"),
+            fecha_hora_aprobacion=dt.now().strftime("%d-%m-%Y %H:%M:%S"),
+        )
+
+        try:
+            xml_unsigned = acecf_to_xml(aprobacion)
+            p12_bytes = cert.get_p12_bytes(cert.get_password())
+            xml_firmado = sign_ecf(
+                xml_unsigned, p12_bytes, cert.get_password(),
+                inject_fecha_hora_firma=False,
+            )
+        except Exception as e:
+            return Response(
+                {"error": f"Error al firmar ACECF: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not data["enviar"]:
+            log_action(request, "aprobacion_generada", "DocumentoECFRecibido", recibido.pk,
+                       changes={"encf": {"new": recibido.encf}, "estado_aprobacion": {"new": "pendiente"}})
+            return Response({
+                "id": recibido.pk, "encf": recibido.encf,
+                "aprobacion_estado": "pendiente",
+                "aprobacion_xml_b64": __import__("base64").b64encode(xml_firmado).decode("utf-8"),
+            })
+
+        try:
+            from ecf_dgii_client.client import submit_acecf
+            from ecf_dgii_client.rate_limiter import dgii_rate_limit
+            with dgii_rate_limit():
+                resultado = submit_acecf(
+                    xml_firmado,
+                    _obtener_token_dgii(recibido),
+                    ambiente=tenant.ambiente,
+                    url_aceptacion=data.get("url_aceptacion") or "",
+                )
+        except Exception as e:
+            log_action(request, "aprobacion_error", "DocumentoECFRecibido", recibido.pk,
+                       changes={"encf": {"new": recibido.encf}, "error": {"new": str(e)}})
+            return Response(
+                {"error": f"Error al enviar ACECF: {e}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        log_action(request, "aprobacion", "DocumentoECFRecibido", recibido.pk,
+                   changes={"encf": {"new": recibido.encf}, "aprobacion_estado": {"new": "enviado"}})
+        return Response({
+            "id": recibido.pk, "encf": recibido.encf,
+            "aprobacion_estado": "enviado",
             "respuesta": resultado,
         })
 

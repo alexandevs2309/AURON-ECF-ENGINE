@@ -10,7 +10,7 @@ Tests para Fase 8 — Nuevos endpoints de la API:
 """
 import base64
 from datetime import date, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -345,8 +345,18 @@ class RFCEActionTests(APITestCase):
         UserProfile.objects.create(user=self.user, tenant=self.tenant, rol=RolChoices.EMISOR)
 
     @patch("ecf_dgii_client.client.submit_rfce")
-    def test_rfce_tipo_32(self, mock_submit):
+    @patch("ecf_signing.sign_ecf", return_value=b"<RFCE firmado/>")
+    @patch("ecf_builder.rfce_to_xml", return_value=b"<RFCE/>")
+    @patch("ecf_builder.resumen_consumo.codigo_seguridad_cf", return_value="AB12CD")
+    @patch("ecf_builder.resumen_consumo.resumen_de_ecf32")
+    @patch("ecf_api.views.CertificadoDigital")
+    def test_rfce_tipo_32(self, mock_cert_model, mock_resumen, mock_codigo, mock_rfce_xml, mock_sign, mock_submit):
         mock_submit.return_value = {"trackId": "TRK-RFCE-001", "estado": "aceptado"}
+        mock_resumen.return_value = Mock(monto_total=None)
+        mock_cert = Mock()
+        mock_cert.get_password.return_value = "pw"
+        mock_cert.get_p12_bytes.return_value = b"<p12/>"
+        mock_cert_model.objects.filter.return_value.order_by.return_value.first.return_value = mock_cert
         doc = DocumentoECF.objects.create(
             tenant=self.tenant, tipo_documento=32,
             encf="B010000000001", fecha_emision=date.today(),
@@ -357,6 +367,7 @@ class RFCEActionTests(APITestCase):
             "token": "dgii-test-token",
         }, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(mock_resumen.call_count, 2)
         mock_submit.assert_called_once()
         doc.refresh_from_db()
         self.assertEqual(doc.estado, EstadoDocumento.ENVIADO)

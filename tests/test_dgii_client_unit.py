@@ -16,13 +16,16 @@ from ecf_dgii_client import (
     query_status,
     submit_rfce,
     submit_arecf,
+    submit_acecf,
 )
 from ecf_dgii_client.exceptions import (
     ECFSubmitError,
     ECFRejectionError,
+    RecoverableError,
     TrackIdQueryError,
     TemporaryDGIIError,
 )
+from ecf_dgii_client.retry import is_retryable
 
 
 def _mock_response(status_code=200, json_data=None, xml_data=None, content_type="application/json"):
@@ -358,3 +361,85 @@ class TestSubmitARECF:
         result = submit_arecf(self.ARECF, "test-token")
 
         assert result["estado"] == "ok"
+
+
+class TestSubmitACECF:
+    """Tests para submit_acecf() — aprobación comercial del receptor."""
+
+    ACECF = b"<ACECF/>"
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_usa_url_aceptacion(self, mock_post):
+        mock_post.return_value = _mock_response(200, {"estado": "aceptado", "mensaje": "ok"})
+
+        submit_acecf(
+            self.ACECF, "test-token", ambiente=3,
+            url_aceptacion="https://emisor.com/aprobacion",
+        )
+
+        url = mock_post.call_args.args[0]
+        assert url == "https://emisor.com/aprobacion/fe/aprobacioncomercial/api/ecf"
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_fuera_de_testecf_exige_url_aceptacion(self, mock_post):
+        with pytest.raises(ECFSubmitError, match="url_aceptacion"):
+            submit_acecf(self.ACECF, "test-token", ambiente=3)
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_testecf_sin_url_usa_emisor_receptor(self, mock_post):
+        mock_post.return_value = _mock_response(200, {"estado": "aceptado", "mensaje": "ok"})
+
+        submit_acecf(self.ACECF, "test-token", ambiente=1)
+
+        url = mock_post.call_args.args[0]
+        assert url == "https://ecf.dgii.gov.do/testecf/emisorreceptor/api/emision/envioaprobacioncomercial"
+
+
+class TestRechazoRecuperable:
+    """ESCAFO 64 / EsRetry=1 → RecoverableError (corregible, no reintentable)."""
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_error_datos_escaFo_64(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "trackId": "",
+            "codigo": 1,
+            "estado": "RECHAZADO",
+            "escaFo": "RECHAZADO",
+            "mensajes": [{"codigo": 64, "valor": "Error de datos: el e-CF puede corregirse y reenviarse"}],
+        })
+
+        with pytest.raises(RecoverableError) as exc_info:
+            submit_ecf(b"<ECF/>", "test-token")
+
+        err = exc_info.value
+        assert err.dgii_code == 64
+        assert err.es_retry is True
+        assert isinstance(err, ECFRejectionError)
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_es_retry_1(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "trackId": "",
+            "codigo": 1,
+            "estado": "RECHAZADO",
+            "EsRetry": 1,
+            "mensajes": [{"codigo": 9, "valor": "Datos incorrectos"}],
+        })
+
+        with pytest.raises(RecoverableError):
+            submit_ecf(b"<ECF/>", "test-token")
+
+    @patch("ecf_dgii_client.client.httpx.post")
+    def test_rechazo_permanente_no_es_recoverable(self, mock_post):
+        mock_post.return_value = _mock_response(400, {
+            "codigo": 2, "estado": "rechazado",
+            "mensajes": [{"codigo": 1, "valor": "Firma inválida"}],
+        })
+
+        with pytest.raises(ECFRejectionError) as exc_info:
+            submit_ecf(b"<ECF/>", "test-token")
+        assert not isinstance(exc_info.value, RecoverableError)
+
+    def test_recoverable_no_es_reintentable(self):
+        err = RecoverableError("datos corregibles", status_code=400, dgii_code=64)
+        assert is_retryable(err) is False

@@ -229,3 +229,6 @@ def _build_signature_element(
     x509cert.text = cert_b64
 
     return sig
+
+
+__all__ = ["sign_ecf"]

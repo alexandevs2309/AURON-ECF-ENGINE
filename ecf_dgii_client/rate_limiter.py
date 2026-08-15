@@ -41,3 +41,6 @@ class dgii_rate_limit:
 
     def __exit__(self, *args):
         _dgii_semaphore.release()
+
+
+__all__ = ["DGIIRateLimitError", "dgii_rate_limit"]

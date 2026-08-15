@@ -59,6 +59,76 @@ def _build_32_payload():
     }
 
 
+def _build_41_payload():
+    return {
+        "fecha_vencimiento_secuencia": "31-12-2026",
+        "fecha_emision": "11-08-2026",
+        "indicador_monto_gravado": 1,
+        "tipo_pago": 1,
+        "emisor": {
+            "rnc_emisor": "101234563",
+            "razon_social_emisor": "Comprador SRL",
+            "direccion_emisor": "Av. Principal 1, Santo Domingo",
+            "fecha_emision": "11-08-2026",
+            "municipio": "010101",
+            "provincia": "010000",
+        },
+        "comprador": {
+            "rnc_comprador": "00100000009",
+            "razon_social_comprador": "Proveedor Informal",
+            "direccion_comprador": "Calle 5, Barrio",
+        },
+        "totales": {
+            "monto_total": "1000.00",
+            "monto_gravado_total": "847.46",
+            "total_itbis": "152.54",
+            "total_itbis_retenido": "152.54",
+            "valor_pagar": "1000.00",
+        },
+        "items": [{
+            "numero_linea": 1,
+            "indicador_facturacion": 1,
+            "retencion": {
+                "indicador_agente_retencion_o_percepcion": 1,
+                "monto_itbis_retenido": "152.54",
+            },
+            "nombre_item": "Servicio de instalacion",
+            "indicador_bien_o_servicio": 2,
+            "cantidad_item": "1",
+            "precio_unitario_item": "1000.00",
+            "monto_item": "1000.00",
+        }],
+    }
+
+
+def _build_43_payload():
+    return {
+        "fecha_vencimiento_secuencia": "31-12-2026",
+        "fecha_emision": "11-08-2026",
+        "tipo_pago": 1,
+        "emisor": {
+            "rnc_emisor": "101234563",
+            "razon_social_emisor": "Gastos Menores SRL",
+            "direccion_emisor": "Av. Principal 1, Santo Domingo",
+            "fecha_emision": "11-08-2026",
+        },
+        "totales": {
+            "monto_total": "1000.00",
+            "monto_exento": "1000.00",
+            "valor_pagar": "1000.00",
+        },
+        "items": [{
+            "numero_linea": 1,
+            "indicador_facturacion": 4,
+            "nombre_item": "Compra de articulos menores",
+            "indicador_bien_o_servicio": 1,
+            "cantidad_item": "1",
+            "precio_unitario_item": "1000.00",
+            "monto_item": "1000.00",
+        }],
+    }
+
+
 class BuildDocumentoActionTests(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user("u", password="p")
@@ -153,6 +223,100 @@ class BuildDocumentoActionTests(APITestCase):
         self.assertIsNotNone(imp)
         self.assertEqual(imp.find("TipoImpuesto").text, "001")
         self.assertEqual(imp.find("OtrosImpuestosAdicionales").text, "100.00")
+
+    def test_build_ecf41_crea_documento_con_xml(self):
+        from lxml import etree
+
+        payload = _build_41_payload()
+        payload["tipo"] = 41
+        payload["encf"] = "E410000000001"
+
+        resp = self.client.post("/api/documentos/build/", payload, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["tipo_documento"], 41)
+        self.assertEqual(resp.data["encf"], "E410000000001")
+        self.assertEqual(resp.data["estado"], "borrador")
+
+        doc = DocumentoECF.objects.get(pk=resp.data["id"])
+        self.assertIsNotNone(doc.xml_unsigned)
+        root = etree.fromstring(doc.xml_unsigned)
+        self.assertEqual(root.find("Encabezado/IdDoc/TipoeCF").text, "41")
+        self.assertEqual(
+            root.find("Encabezado/Comprador/RNCComprador").text, "00100000009",
+        )
+        self.assertEqual(
+            root.find("DetallesItems/Item/Retencion/MontoITBISRetenido").text,
+            "152.54",
+        )
+
+    def test_build_ecf41_sin_comprador_devuelve_400(self):
+        payload = _build_41_payload()
+        payload["tipo"] = 41
+        payload["encf"] = "E410000000002"
+        del payload["comprador"]
+
+        resp = self.client.post("/api/documentos/build/", payload, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("comprador", str(resp.data))
+
+    def test_build_ecf43_crea_documento_con_xml(self):
+        from lxml import etree
+
+        payload = _build_43_payload()
+        payload["tipo"] = 43
+        payload["encf"] = "E430000000001"
+
+        resp = self.client.post("/api/documentos/build/", payload, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["tipo_documento"], 43)
+        self.assertEqual(resp.data["encf"], "E430000000001")
+        self.assertEqual(resp.data["estado"], "borrador")
+
+        doc = DocumentoECF.objects.get(pk=resp.data["id"])
+        self.assertIsNotNone(doc.xml_unsigned)
+        root = etree.fromstring(doc.xml_unsigned)
+        self.assertEqual(root.find("Encabezado/IdDoc/TipoeCF").text, "43")
+        self.assertIsNone(root.find("Encabezado/Comprador"))
+        self.assertEqual(
+            root.find("DetallesItems/Item/IndicadorFacturacion").text, "4",
+        )
+        self.assertEqual(root.find("Encabezado/Totales/MontoExento").text, "1000.00")
+        self.assertEqual(root.find("Encabezado/Totales/MontoTotal").text, "1000.00")
+
+    def test_build_ecf43_sin_fecha_vencimiento_secuencia_devuelve_400(self):
+        payload = _build_43_payload()
+        payload["tipo"] = 43
+        payload["encf"] = "E430000000002"
+        del payload["fecha_vencimiento_secuencia"]
+
+        resp = self.client.post("/api/documentos/build/", payload, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_build_ecf43_indicador_facturacion_distinto_de_4_devuelve_400(self):
+        payload = _build_43_payload()
+        payload["tipo"] = 43
+        payload["encf"] = "E430000000003"
+        payload["items"][0]["indicador_facturacion"] = 1
+
+        resp = self.client.post("/api/documentos/build/", payload, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("indicador_facturacion", str(resp.data))
+
+    def test_build_ecf43_totales_inconsistentes_devuelve_400(self):
+        payload = _build_43_payload()
+        payload["tipo"] = 43
+        payload["encf"] = "E430000000004"
+        payload["totales"]["monto_total"] = "1050.00"
+
+        resp = self.client.post("/api/documentos/build/", payload, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("MontoTotal", str(resp.data))
 
 
 class AutoTokenDGIIActionTests(APITestCase):

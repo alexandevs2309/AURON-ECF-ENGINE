@@ -25,6 +25,25 @@ class ECFSubmitTimeoutError(DGIIClientError):
 class ECFRejectionError(DGIIClientError):
     """La DGII rechazó el e-CF enviado."""
 
+
+class RecoverableError(ECFRejectionError):
+    """Rechazo RECUPERABLE de la DGII (error de datos, ESCAFO 64 / EsRetry=1).
+
+    La DGII rechazó el e-CF por errores en los datos que pueden corregirse
+    (p. ej. montos, secuencia, RNC). El documento NO está perdido: debe
+    marcarse como rechazado (RECHAZADO) y, tras corregir los datos, puede
+    re-enviarse por el flujo de reenvío (REENVIAR → FIRMADO → enviar).
+
+    NO se reintenta automáticamente: reenviar el MISMO XML solo volvería a
+    fallar. El reintento requiere corrección de datos.
+    """
+
+    def __init__(self, message, status_code=None, dgii_code=None, es_retry=False):
+        super().__init__(message)
+        self.status_code = status_code
+        self.dgii_code = dgii_code
+        self.es_retry = es_retry
+
 class TrackIdQueryError(DGIIClientError):
     """Error al consultar TrackId o estado de e-CF."""
 
@@ -46,3 +65,19 @@ class PermanentRejectionError(DGIIClientError):
         super().__init__(message)
         self.status_code = status_code
         self.dgii_code = dgii_code
+
+
+__all__ = [
+    "DGIIClientError",
+    "SeedFetchError",
+    "SeedSignError",
+    "CertificateNotAuthorizedError",
+    "ECFSubmitError",
+    "ECFSubmitTimeoutError",
+    "ECFRejectionError",
+    "RecoverableError",
+    "TrackIdQueryError",
+    "RNCESubmitError",
+    "TemporaryDGIIError",
+    "PermanentRejectionError",
+]

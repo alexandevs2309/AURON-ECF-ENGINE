@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import logging
+from urllib.parse import urlencode
 
 from lxml import etree
 from reportlab.lib import colors
@@ -23,6 +24,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
 from reportlab.platypus import (
+    Image,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -30,7 +32,14 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from ecf_builder.resumen_consumo import codigo_seguridad_cf
 from ecf_data.models import DocumentoECF, EstadoDocumento
+
+try:
+    import qrcode
+    from qrcode.constants import ERROR_CORRECT_M
+except ImportError:  # pragma: no cover - dependencia opcional
+    qrcode = None
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +166,7 @@ def _parsear_documento(doc: DocumentoECF) -> dict:
     tipo_ecf = _int(id_doc, "TipoeCF")
     indicador_envio_diferido = _int(id_doc, "IndicadorEnvioDiferido")
 
-    return {
+    datos = {
         "tipo_ecf": tipo_ecf,
         "tipo_nombre": doc.get_tipo_documento_display(),
         "encf": _t(id_doc, "eNCF") or doc.encf,
@@ -187,6 +196,7 @@ def _parsear_documento(doc: DocumentoECF) -> dict:
             "monto_impuesto_adicional": _money(_t(totales_el, "MontoImpuestoAdicional")),
             "impuestos": impuestos,
             "monto_total": _money(_t(totales_el, "MontoTotal")),
+            "monto_total_raw": _t(totales_el, "MontoTotal"),
         },
         "referencia": None if referencia_el is None else {
             "ncf_modificado": _t(referencia_el, "NCFModificado"),
@@ -198,7 +208,56 @@ def _parsear_documento(doc: DocumentoECF) -> dict:
         "estado": doc.get_estado_display(),
         "track_id": doc.track_id,
         "aceptado_en": doc.aceptado_en,
+        "ambiente": doc.tenant.ambiente if doc.tenant_id else 1,
     }
+
+    datos["codigo_seguridad"] = _codigo_seguridad(doc)
+    datos["qr_url"] = _construir_qr_url(datos)
+    return datos
+
+
+def _codigo_seguridad(doc: DocumentoECF) -> str | None:
+    """Código de Seguridad del e-CF (primeros 6 chars del SignatureValue).
+
+    Requiere el XML firmado (`doc.xml_signed`). Si no hay, el QR no puede
+    construirse y se omite.
+    """
+    if not doc.xml_signed:
+        return None
+    try:
+        return codigo_seguridad_cf(bytes(doc.xml_signed))
+    except Exception:
+        logger.warning("No se pudo derivar CodigoSeguridad para %s", doc.encf)
+        return None
+
+
+def _construir_qr_url(datos: dict) -> str | None:
+    """URL de Consulta Timbre (QR) de un e-CF según la DGII.
+
+    `https://ecf.dgii.gov.do/{ambiente}/consultatimbre?rncemisor=&rnccomprador=
+    &encf=&fechaemision=&montototal=&fechafirma=&codigoseguridad=`
+
+    Returns:
+        URL, o None si faltan datos esenciales (RNC emisor, e-NCF, monto,
+        código de seguridad o fecha de firma).
+    """
+    if not all([datos["emisor"]["rnc"], datos["encf"], datos["totales"]["monto_total_raw"]]):
+        return None
+    if not datos.get("codigo_seguridad") or not datos.get("fecha_hora_firma"):
+        return None
+    from ecf_dgii_client.client import get_base_url
+
+    params = {
+        "rncemisor": datos["emisor"]["rnc"],
+        "rnccomprador": datos["comprador"]["rnc"] or "",
+        "encf": datos["encf"],
+        "fechaemision": datos["fecha_emision"],
+        "montototal": datos["totales"]["monto_total_raw"],
+        "fechafirma": datos["fecha_hora_firma"],
+        "codigoseguridad": datos["codigo_seguridad"],
+    }
+    base = get_base_url(datos["ambiente"])
+    return f"{base}/consultatimbre?{urlencode(params)}"
 
 
 # ── Construcción del PDF ────────────────────────────────────────────
@@ -330,6 +389,65 @@ def _datos_documento(doc_data: dict) -> list:
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("BOX", (0, 0), (-1, -1), 0.5, _COLOR_MUTED),
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    return [fila, Spacer(1, 3 * mm)]
+
+
+def _qr_png_bytes(url: str) -> bytes:
+    """Genera un PNG del código QR de verificación (Consulta Timbre DGII)."""
+    qr = qrcode.QRCode(
+        version=None, error_correction=ERROR_CORRECT_M,
+        box_size=5, border=1,
+    )
+    qr.add_data(url)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _seccion_qr(doc_data: dict) -> list:
+    """Código QR de verificación ante la DGII (Consulta Timbre).
+
+    Solo se renderiza si hay XML firmado (código de seguridad derivable) y
+    la dependencia `qrcode` está instalada.
+    """
+    url = doc_data.get("qr_url")
+    if not url or qrcode is None:
+        return []
+    try:
+        png = _qr_png_bytes(url)
+    except Exception:
+        logger.warning("No se pudo generar el QR de verificación", exc_info=True)
+        return []
+
+    qr_img = Image(io.BytesIO(png), width=1.4 * inch, height=1.4 * inch)
+    leyenda = Table(
+        [[Paragraph(
+            "Escanee para verificar la validez de este e-CF ante la DGII.",
+            ParagraphStyle("QRLeyenda", parent=ST_EMISOR, fontName="Helvetica-Bold"),
+        )],
+         [Paragraph(f"<font size=6 color='#6B7280'>{url}</font>", ST_MUTED)]],
+        colWidths=[5.0 * inch],
+    )
+    leyenda.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
+
+    fila = Table(
+        [[qr_img, leyenda]],
+        colWidths=[1.5 * inch, 5.4 * inch],
+    )
+    fila.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BOX", (0, 0), (-1, -1), 0.5, _COLOR_MUTED),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.white),
         ("TOPPADDING", (0, 0), (-1, -1), 4),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
         ("LEFTPADDING", (0, 0), (-1, -1), 6),
@@ -480,6 +598,7 @@ def generar_representacion_impresa(doc: DocumentoECF) -> bytes:
     story += _cabecera(doc_data)
     story += _seccion_contingencia(doc_data)
     story += _datos_documento(doc_data)
+    story += _seccion_qr(doc_data)
     story += _seccion_comprador(doc_data)
     story += _seccion_referencia(doc_data)
     story += _seccion_items(doc_data)

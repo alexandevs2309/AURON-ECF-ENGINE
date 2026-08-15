@@ -4,7 +4,7 @@ API views para reportes exportables.
 from rest_framework import permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 
 from ecf_api.permissions import IsEmisor, _resolve_profile
 
@@ -71,6 +71,35 @@ def export_errors_csv(request):
     from ecf_api.reports import generate_error_report_csv
     filters = _extract_filters(request)
     return generate_error_report_csv(profile.tenant_id, filters)
+
+
+@extend_schema(summary="Exportar reporte fiscal 606 (compras)", tags=["Reportes"],
+    parameters=[
+        OpenApiParameter("periodo", str, description="Período a reportar, formato AAAAMM (ej. 202601)."),
+        OpenApiParameter("incluir_autogenerados", str,
+                         description="Incluir e-CF tipo 41 autogenerados ('1' por defecto, '0' para excluir)."),
+    ])
+@api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated, IsEmisor])
+def export_reporte_606(request):
+    """Exporta el TXT del Formato 606 (Compras de Bienes y Servicios) DGII."""
+    profile = _resolve_profile(request)
+    if not profile:
+        return Response({"error": "No autenticado"}, status=status.HTTP_401_UNAUTHORIZED)
+
+    from ecf_api.reportes_fiscales import PeriodoInvalido, generar_reporte_606
+    from ecf_data.models import Tenant
+
+    periodo = request.query_params.get("periodo", "")
+    incluir = request.query_params.get("incluir_autogenerados", "1") not in ("0", "false", "False")
+    try:
+        tenant = Tenant.objects.get(pk=profile.tenant_id)
+    except Tenant.DoesNotExist:
+        return Response({"error": "Tenant no encontrado"}, status=status.HTTP_404_NOT_FOUND)
+    try:
+        return generar_reporte_606(tenant, periodo, incluir_autogenerados=incluir)
+    except PeriodoInvalido as e:
+        return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 @extend_schema(summary="Estadísticas de reportes", tags=["Reportes"])

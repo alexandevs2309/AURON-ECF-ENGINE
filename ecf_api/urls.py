@@ -60,6 +60,7 @@ urlpatterns = [
     # Receptor
     path("recibir/", views.RecibirECFView.as_view(), name="recibir_ecf"),
     path("recibir/<int:pk>/acuse/", views.EnviarAcuseView.as_view(), name="enviar_acuse"),
+    path("recibir/<int:pk>/aprobacion/", views.EnviarAprobacionView.as_view(), name="enviar_aprobacion"),
 
     # Catalogos
     path("catalogos/", views.CatalogoListView.as_view(), name="catalogos_list"),
@@ -98,6 +99,7 @@ urlpatterns = [
     path("reportes/documentos/pdf/", views_reports.export_documents_pdf, name="report_documents_pdf"),
     path("reportes/certificados/csv/", views_reports.export_certificates_csv, name="report_certificates_csv"),
     path("reportes/errores/csv/", views_reports.export_errors_csv, name="report_errors_csv"),
+    path("reportes/fiscales/606/", views_reports.export_reporte_606, name="report_606"),
     path("reportes/stats/", views_reports.report_stats, name="report_stats"),
 
     # Health & Metrics (F2.10)

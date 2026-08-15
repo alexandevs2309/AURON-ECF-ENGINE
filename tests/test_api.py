@@ -400,6 +400,135 @@ class BuildXMLTests(APITestCase):
         resp = self.client.post("/api/build/99/", self.base_payload, format="json")
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_build_ecf43(self):
+        payload = {
+            "encf": "E430000000001",
+            "fecha_vencimiento_secuencia": "31-12-2026",
+            "fecha_emision": "11-08-2026",
+            "tipo_pago": 1,
+            "emisor": self.base_payload["emisor"],
+            "totales": {
+                "monto_total": "1000.00",
+                "monto_exento": "1000.00",
+                "valor_pagar": "1000.00",
+            },
+            "items": [{
+                "numero_linea": 1,
+                "indicador_facturacion": 4,
+                "nombre_item": "Compra de articulos menores",
+                "indicador_bien_o_servicio": 1,
+                "cantidad_item": "1",
+                "precio_unitario_item": "1000.00",
+                "monto_item": "1000.00",
+            }],
+        }
+        resp = self.client.post("/api/build/43/", payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("<ECF>", resp.data["xml"])
+        self.assertIn("<TipoeCF>43</TipoeCF>", resp.data["xml"])
+        self.assertNotIn("<Comprador>", resp.data["xml"])
+
+    def test_build_ecf46(self):
+        payload = {
+            "encf": "E460000000001",
+            "fecha_vencimiento_secuencia": "31-12-2026",
+            "fecha_emision": "11-08-2026",
+            "tipo_ingresos": "01",
+            "tipo_pago": 1,
+            "emisor": self.base_payload["emisor"],
+            "comprador": {
+                "identificador_extranjero": "EXT-12345",
+                "razon_social_comprador": "Buyer International Inc.",
+                "pais_comprador": "USA",
+            },
+            "informaciones_adicionales": {
+                "fecha_embarque": "01-08-2026",
+                "numero_embarque": "BK-001",
+                "total_fob": "9000.00",
+                "seguro": "100.00",
+                "flete": "200.00",
+                "total_cif": "9300.00",
+                "cantidad_bulto": "10",
+                "unidad_bulto": 1,
+            },
+            "transporte": {
+                "via_transporte": "02",
+                "pais_origen": "Republica Dominicana",
+                "pais_destino": "USA",
+                "nombre_compania_transportista": "Maersk",
+                "numero_viaje": "V-001",
+            },
+            "totales": {
+                "monto_total": "11800.00",
+                "monto_gravado_total": "10000.00",
+                "monto_gravado_i3": "10000.00",
+                "itbis3": "0",
+                "total_itbis": "1800.00",
+                "total_itbis3": "1800.00",
+                "valor_pagar": "11800.00",
+            },
+            "items": [{
+                "numero_linea": 1,
+                "indicador_facturacion": 1,
+                "nombre_item": "Zapatos exportados",
+                "indicador_bien_o_servicio": 1,
+                "cantidad_item": "100",
+                "precio_unitario_item": "100.00",
+                "monto_item": "10000.00",
+                "mineria": {
+                    "peso_neto_kilogramo": "900.00",
+                    "peso_neto_mineria": "900.00",
+                    "tipo_afiliacion": 1,
+                    "liquidacion": 1,
+                },
+            }],
+        }
+        resp = self.client.post("/api/build/46/", payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("<TipoeCF>46</TipoeCF>", resp.data["xml"])
+        self.assertIn("<IdentificadorExtranjero>", resp.data["xml"])
+        self.assertIn("<MontoGravadoI3>", resp.data["xml"])
+        self.assertNotIn("<Retencion>", resp.data["xml"])
+
+    def test_build_ecf47(self):
+        payload = {
+            "encf": "E470000000001",
+            "fecha_vencimiento_secuencia": "31-12-2026",
+            "fecha_emision": "11-08-2026",
+            "tipo_pago": 2,
+            "fecha_limite_pago": "30-09-2026",
+            "emisor": self.base_payload["emisor"],
+            "comprador": {
+                "identificador_extranjero": "EXT-777",
+                "razon_social_comprador": "Proveedor Extranjero SA",
+            },
+            "transporte": {"pais_destino": "CAN"},
+            "totales": {
+                "monto_total": "5000.00",
+                "monto_exento": "5000.00",
+                "total_isr_retencion": "125.00",
+                "valor_pagar": "5000.00",
+            },
+            "items": [{
+                "numero_linea": 1,
+                "indicador_facturacion": 4,
+                "retencion": {
+                    "indicador_agente_retencion_o_percepcion": 1,
+                    "monto_isr_retenido": "125.00",
+                },
+                "nombre_item": "Servicio consultoria",
+                "indicador_bien_o_servicio": 2,
+                "cantidad_item": "1",
+                "precio_unitario_item": "5000.00",
+                "monto_item": "5000.00",
+            }],
+        }
+        resp = self.client.post("/api/build/47/", payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("<TipoeCF>47</TipoeCF>", resp.data["xml"])
+        self.assertIn("<TotalISRRetencion>", resp.data["xml"])
+        self.assertIn("<MontoISRRetenido>", resp.data["xml"])
+
     def test_unauthenticated_rejected(self):
         self.client.force_authenticate(user=None)
         resp = self.client.post("/api/build/32/", self.base_payload, format="json")

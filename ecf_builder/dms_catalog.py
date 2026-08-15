@@ -48,3 +48,6 @@ def es_codigo_dms(valor: str | None) -> bool:
     if valor is None or str(valor).strip() == "":
         return True
     return str(valor).strip() in codigos_dms()
+
+
+__all__ = ["codigos_dms", "es_codigo_dms"]

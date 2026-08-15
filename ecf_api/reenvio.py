@@ -18,7 +18,7 @@ from .audit import log_action
 from .idempotency import check_idempotency, mark_submitted
 from .permissions import IsEmisor, _resolve_profile
 from .serializers import DocumentoECFSerializer, EnviarDocumentoSerializer
-from .views import _token_de
+from .views import _token_de, _error_canal_rfce
 from .webhooks import dispatch_webhooks
 
 logger = logging.getLogger(__name__)
@@ -131,6 +131,12 @@ class ReenviarDirectoView(APIView):
                 if not doc.xml_signed:
                     return Response(
                         {"error": "El documento no tiene XML firmado para reenviar."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                error_canal = _error_canal_rfce(doc)
+                if error_canal:
+                    return Response(
+                        {"error": error_canal},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
                 token = _token_de(request, ser.validated_data, doc)

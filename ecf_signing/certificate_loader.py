@@ -104,3 +104,6 @@ def get_cert_info(p12_bytes: bytes, password: str) -> dict:
         "not_valid_after": cert.not_valid_after_utc.isoformat(),
         "is_expired": cert.not_valid_after_utc < now,
     }
+
+
+__all__ = ["load_p12", "get_thumbprint", "get_cert_info"]
